@@ -15,7 +15,14 @@ export interface ModelProvider {
   updated_at: string;
 }
 
-export interface ModelConfig {
+export interface ChatOptions {
+  api_protocol: 'chat_completions' | 'responses';
+  stream_enabled: boolean;
+  timeout_seconds: number;
+  max_retries: number;
+}
+
+export interface ModelConfig extends ChatOptions {
   id: string;
   provider_id: string;
   model_name: string;
@@ -46,11 +53,11 @@ export interface SceneModelBinding {
 // ── Providers ──
 
 export function listProviders(params: { page?: number; size?: number } = {}) {
-  return client.get('/admin/model-config/providers', { params }).then(unwrap) as Promise<{ items: ModelProvider[]; total: number }>;
+  return unwrap(client.get('/admin/model-config/providers', { params })) as Promise<{ items: ModelProvider[]; total: number }>;
 }
 
 export function getProvider(id: string) {
-  return client.get(`/admin/model-config/providers/${id}`).then(unwrap) as Promise<ModelProvider>;
+  return unwrap(client.get(`/admin/model-config/providers/${id}`)) as Promise<ModelProvider>;
 }
 
 export function createProvider(data: {
@@ -62,7 +69,7 @@ export function createProvider(data: {
   is_active?: boolean;
   sort_order?: number;
 }) {
-  return client.post('/admin/model-config/providers', data).then(unwrap) as Promise<ModelProvider>;
+  return unwrap(client.post('/admin/model-config/providers', data)) as Promise<ModelProvider>;
 }
 
 export function updateProvider(id: string, data: Partial<{
@@ -74,7 +81,7 @@ export function updateProvider(id: string, data: Partial<{
   is_active: boolean;
   sort_order: number;
 }>) {
-  return client.put(`/admin/model-config/providers/${id}`, data).then(unwrap) as Promise<ModelProvider>;
+  return unwrap(client.put(`/admin/model-config/providers/${id}`, data)) as Promise<ModelProvider>;
 }
 
 export function deleteProvider(id: string) {
@@ -84,14 +91,22 @@ export function deleteProvider(id: string) {
 // ── Model Configs ──
 
 export function listModelConfigs(params: { provider_id?: string; page?: number; size?: number } = {}) {
-  return client.get('/admin/model-config/configs', { params }).then(unwrap) as Promise<{ items: ModelConfig[]; total: number }>;
+  return unwrap(client.get('/admin/model-config/configs', { params })) as Promise<{ items: ModelConfig[]; total: number }>;
 }
 
 export function getModelConfig(id: string) {
-  return client.get(`/admin/model-config/configs/${id}`).then(unwrap) as Promise<ModelConfigDetail>;
+  return unwrap(client.get(`/admin/model-config/configs/${id}`)) as Promise<ModelConfigDetail>;
 }
 
-export function createModelConfig(data: {
+export function testModelConfig(config: ModelConfig) {
+  return unwrap<{ model: string; api_protocol: string; duration_ms: number }>(
+    client.post(`/admin/model-config/configs/${config.id}/test`, {}, {
+      timeout: (config.timeout_seconds + 5) * (config.max_retries + 1) * 1000,
+    }),
+  );
+}
+
+export function createModelConfig(data: Partial<ChatOptions> & {
   provider_id: string;
   model_name: string;
   display_name: string;
@@ -100,10 +115,10 @@ export function createModelConfig(data: {
   is_active?: boolean;
   sort_order?: number;
 }) {
-  return client.post('/admin/model-config/configs', data).then(unwrap) as Promise<ModelConfig>;
+  return unwrap(client.post('/admin/model-config/configs', data)) as Promise<ModelConfig>;
 }
 
-export function updateModelConfig(id: string, data: Partial<{
+export function updateModelConfig(id: string, data: Partial<ChatOptions & {
   provider_id: string;
   model_name: string;
   display_name: string;
@@ -112,7 +127,7 @@ export function updateModelConfig(id: string, data: Partial<{
   is_active: boolean;
   sort_order: number;
 }>) {
-  return client.put(`/admin/model-config/configs/${id}`, data).then(unwrap) as Promise<ModelConfig>;
+  return unwrap(client.put(`/admin/model-config/configs/${id}`, data)) as Promise<ModelConfig>;
 }
 
 export function deleteModelConfig(id: string) {
@@ -122,7 +137,7 @@ export function deleteModelConfig(id: string) {
 // ── Scene Bindings ──
 
 export function listSceneBindings(params: { page?: number; size?: number } = {}) {
-  return client.get('/admin/model-config/bindings', { params }).then(unwrap) as Promise<{ items: SceneModelBinding[]; total: number }>;
+  return unwrap(client.get('/admin/model-config/bindings', { params })) as Promise<{ items: SceneModelBinding[]; total: number }>;
 }
 
 export function createSceneBinding(data: {
@@ -132,7 +147,7 @@ export function createSceneBinding(data: {
   param_overrides?: Record<string, unknown>;
   is_active?: boolean;
 }) {
-  return client.post('/admin/model-config/bindings', data).then(unwrap) as Promise<SceneModelBinding>;
+  return unwrap(client.post('/admin/model-config/bindings', data)) as Promise<SceneModelBinding>;
 }
 
 export function updateSceneBinding(sceneKey: string, data: Partial<{
@@ -141,7 +156,7 @@ export function updateSceneBinding(sceneKey: string, data: Partial<{
   param_overrides: Record<string, unknown>;
   is_active: boolean;
 }>) {
-  return client.put(`/admin/model-config/bindings/${sceneKey}`, data).then(unwrap) as Promise<SceneModelBinding>;
+  return unwrap(client.put(`/admin/model-config/bindings/${sceneKey}`, data)) as Promise<SceneModelBinding>;
 }
 
 export function deleteSceneBinding(sceneKey: string) {

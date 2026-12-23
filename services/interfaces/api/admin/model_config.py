@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from time import monotonic
 from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Query
 
 from application.services.model_config_service import ModelConfigService
+from infrastructure.external.llm_client import LLMClient, ModelCallError
+from shared.exceptions import BusinessError
 from interfaces.api.deps import AdminUser, AppSettings, DbSession
 from interfaces.schemas.model_config import (
     ModelConfigCreate,
@@ -164,6 +167,25 @@ async def create_config(
     row = await svc.create_model_config(body)
     await db.commit()
     return ok(ModelConfigOut.model_validate(row).model_dump())
+
+
+@router.post("/configs/{config_id}/test", summary="测试已保存的对话模型")
+async def test_config(config_id: UUID, db: DbSession, settings: AppSettings, _user: AdminUser):
+    config = await _svc(db, settings).resolve_for_test(config_id)
+    started = monotonic()
+    client = LLMClient.from_config(config)
+    try:
+        async for _ in client.chat_stream(
+            user_content="Reply only OK", system_prompt="Answer briefly.",
+            temperature=config.temperature, max_tokens=config.max_tokens,
+        ):
+            pass
+    except ModelCallError as exc:
+        raise BusinessError(str(exc), status_code=502) from None
+    finally:
+        await client.close()
+    return ok({"model": config.model_name, "api_protocol": config.api_protocol,
+               "duration_ms": round((monotonic() - started) * 1000)})
 
 
 @router.put("/configs/{config_id}", summary="更新模型配置")

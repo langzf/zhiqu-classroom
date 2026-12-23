@@ -197,7 +197,7 @@ class TutorService:
         total = (await self.db.execute(count_stmt)).scalar() or 0
 
         items_stmt = (
-            base.order_by(Message.created_at.asc())
+            base.order_by(Message.created_at.asc(), Message.id.asc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
@@ -214,14 +214,14 @@ class TutorService:
         """
         发送用户消息 → 调用 LLM → 返回 (user_msg, assistant_msg)
 
-        MVP 阶段同步调用 LLM；后续可改为 SSE 流式。
+        同步接口在回复完整后返回，供语音合成使用。
         """
         conv = await self.get_conversation(conversation_id)
 
         if conv.status != "active":
             raise ValidationError(f"会话状态 {conv.status}，无法发送消息")
 
-        # 1. 保存用户消息
+        # 1. 准备用户消息，等模型成功后再一起入库
         user_msg = Message(
             id=str(generate_uuid7()),
             conversation_id=conversation_id,
@@ -229,10 +229,9 @@ class TutorService:
             content=content,
             metadata_=user_metadata or {"message_type": "text"},
         )
-        self.db.add(user_msg)
-
         # 2. 调用 LLM 获取回复
         ai_reply = await self._call_llm(conv, content, response_language=response_language)
+        self.db.add(user_msg)
 
         # 3. 保存 AI 回复
         assistant_msg = Message(
@@ -280,36 +279,12 @@ class TutorService:
         3. 加载最近 N 条历史消息作为上下文
         4. 调用 LLMClient.chat() 获取回复
         """
-        from infrastructure.external.llm_client import LLMClient, ChatMessage
+        from infrastructure.external.llm_client import LLMClient, ModelCallError
         from application.services.model_config_service import ModelConfigService
         from config import get_settings
+        from shared.exceptions import BusinessError
 
-        # 1. 从数据库模型管理解析当前场景绑定的模型配置
-        #    所有 tutor 对话统一使用 "tutor_chat" 场景绑定
-        TUTOR_SCENE_KEY = "tutor_chat"
-        model_svc = ModelConfigService(self.db, get_settings())
-        try:
-            resolved = await model_svc.resolve_model(TUTOR_SCENE_KEY)
-            llm = LLMClient(
-                api_key=resolved.api_key,
-                base_url=resolved.base_url,
-                default_model=resolved.model_name,
-            )
-            logger.info(
-                "llm_model_resolved",
-                scene_key=TUTOR_SCENE_KEY,
-                conv_scene=conv.scene,
-                provider_type=resolved.provider_type,
-                model=resolved.model_name,
-            )
-        except Exception as e:
-            logger.error(
-                "llm_model_resolve_failed",
-                scene_key=TUTOR_SCENE_KEY,
-                conv_scene=conv.scene,
-                error=str(e),
-            )
-            raise
+        resolved = await ModelConfigService(self.db, get_settings()).resolve_model("tutor_chat")
 
         # 2. 构建 system prompt
         system_prompt = self._build_system_prompt(
@@ -321,14 +296,14 @@ class TutorService:
         # 3. 加载历史消息（最近 20 条，避免超 token 限制）
         history = await self._load_history(conv.id, limit=20)
 
-        # 4. 调用 LLM
+        llm = LLMClient.from_config(resolved)
         try:
             result = await llm.chat(
                 user_content=user_content,
                 system_prompt=system_prompt,
                 history=history,
                 temperature=resolved.temperature,
-                max_tokens=resolved.max_tokens or 2048,
+                max_tokens=resolved.max_tokens,
             )
             if response_language == "zh-CN" and _needs_chinese_retry(result.content):
                 logger.warning(
@@ -336,7 +311,6 @@ class TutorService:
                     conversation_id=str(conv.id),
                     requested_language=response_language,
                     first_model=result.model_name,
-                    first_content_preview=result.content[:120],
                 )
                 retry_prompt = (
                     f"{system_prompt}\n\n"
@@ -349,7 +323,7 @@ class TutorService:
                     system_prompt=retry_prompt,
                     history=history,
                     temperature=0.2,
-                    max_tokens=resolved.max_tokens or 2048,
+                    max_tokens=resolved.max_tokens,
                 )
 
             logger.info(
@@ -366,19 +340,10 @@ class TutorService:
                 "model_name": result.model_name,
             }
 
-        except Exception as e:
-            # LLM 调用失败时降级为错误提示，不抛异常中断对话
-            logger.error(
-                "llm_call_failed",
-                conversation_id=str(conv.id),
-                error=str(e),
-                exc_info=True,
-            )
-            return {
-                "content": "抱歉，AI 暂时无法响应，请稍后再试。",
-                "token_count": 0,
-                "model_name": "error_fallback",
-            }
+        except ModelCallError:
+            raise BusinessError("抱歉，AI 暂时无法响应，请稍后再试。", status_code=502) from None
+        finally:
+            await llm.close()
 
     def _build_system_prompt(
         self,
@@ -460,8 +425,11 @@ class TutorService:
 
         stmt = (
             select(Message)
-            .where(Message.conversation_id == conversation_id)
-            .order_by(Message.created_at.desc())
+            .where(
+                Message.conversation_id == conversation_id,
+                (Message.role != "assistant") | (Message.content != "抱歉，AI 暂时无法响应，请稍后再试。"),
+            )
+            .order_by(Message.created_at.desc(), Message.id.desc())
             .limit(limit)
         )
         result = await self.db.execute(stmt)
@@ -502,123 +470,69 @@ class TutorService:
         )
 
     async def send_and_reply_stream(
-        self,
-        conversation_id: str,
-        content: str,
-        role: str = "user",
+        self, conversation_id: str, content: str, role: str = "user", *, admin: bool = False,
     ):
-        """
-        真正的流式回复 — SSE async generator
-
-        流程：
-        1. 保存用户消息
-        2. 逐 chunk 流式输出 LLM 回复（SSE data: 事件）
-        3. 流结束后保存完整 assistant 消息到数据库
-        4. 发送 [DONE] 信号
-        """
         import json
 
-        # ── 1. 查找会话 & 保存用户消息 ───────────
-        conv = await self.get_conversation(conversation_id)
-
-        user_msg = Message(
-            id=str(generate_uuid7()),
-            conversation_id=conversation_id,
-            role="user",
-            content=content,
-        )
-        self.db.add(user_msg)
-        conv.message_count = (conv.message_count or 0) + 1
-        conv.last_message_at = datetime.now(timezone.utc)
-        await self.db.flush()
-
-        # ── 2. 准备 LLM 调用 ─────────────────────
-        from infrastructure.external.llm_client import LLMClient, ChatMessage
         from application.services.model_config_service import ModelConfigService
         from config import get_settings
+        from infrastructure.external.llm_client import LLMClient, ModelCallError
+        from shared.logging import report_trace_event
 
-        TUTOR_SCENE_KEY = "tutor_chat"
-        model_svc = ModelConfigService(self.db, get_settings())
-
-        try:
-            resolved = await model_svc.resolve_model(TUTOR_SCENE_KEY)
-            llm = LLMClient(
-                api_key=resolved.api_key,
-                base_url=resolved.base_url,
-                default_model=resolved.model_name,
-            )
-        except Exception as e:
-            logger.error("stream_model_resolve_failed", error=str(e))
-            error_payload = json.dumps(
-                {"content": "抱歉，AI 暂时无法响应，请稍后再试。"},
-                ensure_ascii=False,
-            )
-            yield f"data: {error_payload}\n\n"
-            yield "data: [DONE]\n\n"
-            return
-
-        system_prompt = self._build_system_prompt(conv, content)
+        conv = await self.get_conversation(conversation_id)
         history = await self._load_history(conv.id, limit=20)
-
-        # ── 3. 流式调用 LLM & 逐 chunk 输出 ──────
+        llm = None
         full_content = []
         token_count = 0
-
         try:
+            resolved = await ModelConfigService(self.db, get_settings()).resolve_model("tutor_chat")
+            llm = LLMClient.from_config(resolved)
             async for chunk in llm.chat_stream(
                 user_content=content,
-                system_prompt=system_prompt,
+                system_prompt=self._build_system_prompt(conv, content),
                 history=history,
                 temperature=resolved.temperature,
-                max_tokens=resolved.max_tokens or 2048,
+                max_tokens=resolved.max_tokens,
             ):
+                if chunk.usage:
+                    token_count = chunk.usage[2]
                 if chunk.delta:
                     full_content.append(chunk.delta)
-                    # SSE 格式：前端期望 JSON 对象或纯文本
-                    payload = json.dumps(
-                        {"content": chunk.delta}, ensure_ascii=False,
-                    )
+                    payload = json.dumps({"content": chunk.delta}, ensure_ascii=False)
                     yield f"data: {payload}\n\n"
-
-        except Exception as e:
-            logger.error(
-                "llm_stream_failed",
-                conversation_id=conversation_id,
-                error=str(e),
-                exc_info=True,
+        except Exception as exc:
+            reason = str(exc) if isinstance(exc, ModelCallError) else "模型配置解析失败，请检查场景绑定及供应商"
+            report_trace_event(
+                level="error", message="tutor_stream_failed",
+                meta={"conversationId": conversation_id, "exceptionType": type(exc).__name__,
+                      "reason": reason},
             )
-            if not full_content:
-                error_payload = json.dumps(
-                    {"content": "抱歉，AI 暂时无法响应，请稍后再试。"},
-                    ensure_ascii=False,
-                )
-                yield f"data: {error_payload}\n\n"
+            error = {"error": reason} if admin else {"content": "抱歉，AI 暂时无法响应，请稍后再试。"}
+            yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+            return
+        finally:
+            if llm:
+                await llm.close()
 
-        # ── 4. 保存 assistant 消息到数据库 ────────
-        assistant_content = "".join(full_content) or "抱歉，AI 暂时无法响应，请稍后再试。"
-
-        assistant_msg = Message(
-            id=str(generate_uuid7()),
-            conversation_id=conversation_id,
-            role="assistant",
-            content=assistant_content,
-            token_count=token_count,
-        )
-        self.db.add(assistant_msg)
-        conv.message_count = (conv.message_count or 0) + 1
+        # Only persist complete turns. The current input is appended once by LLMClient.
+        self.db.add_all([
+            Message(id=str(generate_uuid7()), conversation_id=conversation_id,
+                    role="user", content=content),
+            Message(id=str(generate_uuid7()), conversation_id=conversation_id,
+                    role="assistant", content="".join(full_content),
+                    token_count=token_count, model_name=resolved.model_name),
+        ])
+        conv.message_count = (conv.message_count or 0) + 2
         conv.last_message_at = datetime.now(timezone.utc)
-
         try:
             await self.db.commit()
-        except Exception as e:
-            logger.error(
-                "stream_db_save_failed",
-                conversation_id=conversation_id,
-                error=str(e),
-            )
+        except Exception as exc:
             await self.db.rollback()
-
-        # ── 5. 发送结束信号 ──────────────────────
+            report_trace_event(level="error", message="stream_db_save_failed",
+                               meta={"conversationId": conversation_id, "exceptionType": type(exc).__name__})
+            payload = {"error" if admin else "content": "会话保存失败，请刷新后重试"}
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
 
     async def add_feedback(

@@ -22,7 +22,7 @@ passlib[bcrypt]==1.7.*
 minio==7.2.*
 
 # === LLM ===
-openai==1.61.*
+openai==1.109.1
 httpx==0.28.*
 
 # === Document Parsing ===

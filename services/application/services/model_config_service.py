@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from typing import Optional
 from uuid import UUID
 
@@ -30,20 +29,12 @@ from shared.exceptions import BusinessError, ConflictError, NotFoundError
 
 log = structlog.get_logger(__name__)
 
-# ── 内存缓存 (TTL 5 min) ────────────────────────────────────
-_resolve_cache: dict[str, tuple[float, ResolvedModel]] = {}
-_CACHE_TTL = 300.0
-
 
 def _mask_key(raw: str) -> str:
     """API Key 掩码：保留前 4 后 4，中间用 * 代替"""
     if len(raw) <= 8:
         return "****"
     return f"{raw[:4]}{'*' * (len(raw) - 8)}{raw[-4:]}"
-
-
-def _invalidate_cache(scene_key: str) -> None:
-    _resolve_cache.pop(scene_key, None)
 
 
 def _normalize_capabilities(capabilities: list[str] | None) -> list[str]:
@@ -249,6 +240,10 @@ class ModelConfigService:
         row = ModelConfig(
             provider_id=str(data.provider_id),
             model_name=data.model_name,
+            api_protocol=data.api_protocol,
+            stream_enabled=data.stream_enabled,
+            timeout_seconds=data.timeout_seconds,
+            max_retries=data.max_retries,
             display_name=data.display_name,
             capability=capabilities[0],
             capabilities=capabilities,
@@ -349,7 +344,6 @@ class ModelConfigService:
         self.db.add(row)
         await self.db.flush()
         await self.db.refresh(row)
-        _invalidate_cache(data.scene_key)
         log.info("binding.created", scene_key=data.scene_key)
         return row
 
@@ -369,7 +363,6 @@ class ModelConfigService:
 
         await self.db.flush()
         await self.db.refresh(row)
-        _invalidate_cache(scene_key)
         log.info("binding.updated", scene_key=scene_key)
         return row
 
@@ -377,7 +370,6 @@ class ModelConfigService:
         row = await self._get_binding_or_404(scene_key)
         await self.db.delete(row)
         await self.db.flush()
-        _invalidate_cache(scene_key)
         log.info("binding.deleted", scene_key=scene_key)
 
     # ═══════════════════════════════════════════════════════════
@@ -385,13 +377,7 @@ class ModelConfigService:
     # ═══════════════════════════════════════════════════════════
 
     async def resolve_model(self, scene_key: str) -> ResolvedModel:
-        """根据 scene_key 解析出完整的模型配置，带 5min 内存缓存"""
-
-        # 检查缓存
-        now = time.monotonic()
-        cached = _resolve_cache.get(scene_key)
-        if cached and (now - cached[0]) < _CACHE_TTL:
-            return cached[1]
+        """Read committed settings on every call, including across workers."""
 
         # 查询绑定 → 模型配置 → 供应商（三表 JOIN）
         q = (
@@ -418,11 +404,23 @@ class ModelConfigService:
             )
 
         binding, config, provider = result
+        return self._resolve(config, provider, scene_key, binding.param_overrides)
 
+    async def resolve_for_test(self, config_id: UUID) -> ResolvedModel:
+        config = await self.get_model_config(config_id)
+        return self._resolve(config, config.provider, "admin_test", {})
+
+    def _resolve(
+        self, config: ModelConfig, provider: ModelProvider, scene_key: str, overrides: dict | None,
+    ) -> ResolvedModel:
         # 合并参数：default_params ← param_overrides
-        merged = {**config.default_params, **binding.param_overrides}
+        merged = {**(config.default_params or {}), **(overrides or {})}
 
-        resolved = ResolvedModel(
+        return ResolvedModel(
+            api_protocol=config.api_protocol,
+            stream_enabled=config.stream_enabled,
+            timeout_seconds=config.timeout_seconds,
+            max_retries=config.max_retries,
             scene_key=scene_key,
             provider_type=provider.provider_type,
             model_name=config.model_name,
@@ -437,8 +435,6 @@ class ModelConfigService:
             },
         )
 
-        _resolve_cache[scene_key] = (now, resolved)
-        return resolved
 
     # ═══════════════════════════════════════════════════════════
     #  内部辅助

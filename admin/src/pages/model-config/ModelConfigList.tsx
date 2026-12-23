@@ -1,9 +1,11 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Table, Button, Space, Modal, Form, Input, InputNumber, Switch, Select, Tag, message, Popconfirm, Tooltip } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, ReloadOutlined, ApiOutlined } from '@ant-design/icons';
+import { isAxiosError } from 'axios';
 import type { ColumnsType } from 'antd/es/table';
 import {
   listModelConfigs,
+  testModelConfig,
   createModelConfig,
   updateModelConfig,
   deleteModelConfig,
@@ -11,6 +13,11 @@ import {
   type ModelConfig,
   type ModelProvider,
 } from '@/api/model-config';
+
+const protocols = [
+  { value: 'chat_completions', label: 'Chat Completions' },
+  { value: 'responses', label: 'Responses API' },
+];
 
 const CAPABILITIES = [
   { value: 'chat', label: '对话 (chat)' },
@@ -32,6 +39,7 @@ export default function ModelConfigList() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ModelConfig | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [testing, setTesting] = useState<string>();
   const [form] = Form.useForm();
 
   const fetchProviders = useCallback(async () => {
@@ -64,7 +72,10 @@ export default function ModelConfigList() {
   const openCreate = () => {
     setEditing(null);
     form.resetFields();
-    form.setFieldsValue({ is_active: true, sort_order: 0, capabilities: ['chat'] });
+    form.setFieldsValue({
+      is_active: true, sort_order: 0, capabilities: ['chat'],
+      api_protocol: 'chat_completions', stream_enabled: true, timeout_seconds: 60, max_retries: 2,
+    });
     setModalOpen(true);
   };
 
@@ -72,6 +83,10 @@ export default function ModelConfigList() {
     setEditing(record);
     form.setFieldsValue({
       provider_id: record.provider_id,
+      api_protocol: record.api_protocol,
+      stream_enabled: record.stream_enabled,
+      timeout_seconds: record.timeout_seconds,
+      max_retries: record.max_retries,
       model_name: record.model_name,
       display_name: record.display_name,
       capabilities: record.capabilities,
@@ -87,9 +102,14 @@ export default function ModelConfigList() {
       const values = await form.validateFields();
       setSubmitting(true);
 
-      const payload: Record<string, unknown> = {
+      const payload: Parameters<typeof createModelConfig>[0] = {
         provider_id: values.provider_id,
-        model_name: values.model_name,
+        model_name: values.model_name.trim(),
+        api_protocol: values.api_protocol,
+        stream_enabled: values.stream_enabled,
+        timeout_seconds: values.timeout_seconds,
+        max_retries: values.max_retries,
+        default_params: {},
         display_name: values.display_name,
         capabilities: values.capabilities || [],
         is_active: values.is_active,
@@ -110,15 +130,28 @@ export default function ModelConfigList() {
         await updateModelConfig(editing.id, payload);
         message.success('更新成功');
       } else {
-        await createModelConfig(payload as Parameters<typeof createModelConfig>[0]);
+        await createModelConfig(payload);
         message.success('创建成功');
       }
       setModalOpen(false);
       fetchData();
-    } catch {
-      // validation or API error
+    } catch (error) {
+      if (isAxiosError(error)) message.error(error.response?.data?.message || '保存模型配置失败');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleTest = async (record: ModelConfig) => {
+    setTesting(record.id);
+    try {
+      const result = await testModelConfig(record);
+      message.success(`${result.model} 测试成功，耗时 ${result.duration_ms} ms`);
+    } catch (error) {
+      const reason = isAxiosError(error) && error.response?.data?.message;
+      message.error(reason || '模型测试失败，请检查网络和服务状态', 8);
+    } finally {
+      setTesting(undefined);
     }
   };
 
@@ -143,6 +176,12 @@ export default function ModelConfigList() {
       dataIndex: 'model_name',
       width: 200,
       render: (v: string) => <code>{v}</code>,
+    },
+    {
+      title: '调用协议',
+      dataIndex: 'api_protocol',
+      width: 175,
+      render: (v: string) => protocols.find((p) => p.value === v)?.label || v,
     },
     {
       title: '供应商',
@@ -186,9 +225,15 @@ export default function ModelConfigList() {
     },
     {
       title: '操作',
-      width: 140,
+      width: 192,
+      fixed: 'right',
       render: (_, record) => (
         <Space size="small">
+          <Tooltip title="发送一次真实对话测试，可能产生费用">
+            <Button aria-label="测试模型" size="small" icon={<ApiOutlined />}
+              disabled={!!testing} loading={testing === record.id}
+              onClick={() => handleTest(record)} />
+          </Tooltip>
           <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(record)}>编辑</Button>
           <Popconfirm title="确认删除此模型配置？" onConfirm={() => handleDelete(record.id)} okText="删除" cancelText="取消">
             <Button type="link" size="small" danger icon={<DeleteOutlined />}>删除</Button>
@@ -216,6 +261,7 @@ export default function ModelConfigList() {
       <Table
         rowKey="id"
         columns={columns}
+        scroll={{ x: 1260 }}
         dataSource={data}
         loading={loading}
         pagination={{
@@ -243,12 +289,26 @@ export default function ModelConfigList() {
               options={providers.filter((p) => p.is_active).map((p) => ({ value: p.id, label: p.name }))}
             />
           </Form.Item>
-          <Form.Item name="model_name" label="模型名称" rules={[{ required: true, message: '请输入模型名称' }]}>
+          <Form.Item name="model_name" label="模型名称" tooltip="须与上游模型 ID 大小写一致" rules={[{ required: true, whitespace: true, message: '请输入模型名称' }]}>
             <Input placeholder="如 gpt-4o, claude-3.5-sonnet" />
           </Form.Item>
           <Form.Item name="display_name" label="显示名称" rules={[{ required: true, message: '请输入显示名称' }]}>
             <Input placeholder="如 GPT-4o（主力）" />
           </Form.Item>
+          <Form.Item name="api_protocol" label="调用协议" rules={[{ required: true }]}>
+            <Select options={protocols} />
+          </Form.Item>
+          <Space size="large" wrap>
+            <Form.Item name="stream_enabled" label="上游流式输出" valuePropName="checked">
+              <Switch />
+            </Form.Item>
+            <Form.Item name="timeout_seconds" label="超时（秒）" rules={[{ required: true }]}>
+              <InputNumber min={1} max={300} precision={0} />
+            </Form.Item>
+            <Form.Item name="max_retries" label="最大重试次数" rules={[{ required: true }]}>
+              <InputNumber min={0} max={5} precision={0} />
+            </Form.Item>
+          </Space>
           <Form.Item name="capabilities" label="能力标签">
             <Select mode="multiple" placeholder="选择模型能力" options={CAPABILITIES} />
           </Form.Item>

@@ -94,6 +94,10 @@ class ModelConfig(Base):
         ForeignKey("model_providers.id", ondelete="CASCADE"),
         nullable=False,
     )
+    api_protocol: Mapped[str] = mapped_column(String(32), server_default="chat_completions")
+    stream_enabled: Mapped[bool] = mapped_column(Boolean, server_default="true")
+    timeout_seconds: Mapped[int] = mapped_column(Integer, server_default="60")
+    max_retries: Mapped[int] = mapped_column(Integer, server_default="2")
     model_name: Mapped[str] = mapped_column(
         String(100), nullable=False, comment="模型标识 (传给 API 的值)"
     )

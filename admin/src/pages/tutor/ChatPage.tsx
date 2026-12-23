@@ -8,7 +8,6 @@ import {
   getConversation,
   listMessages,
   sendMessageStream,
-  sendMessage,
   type Conversation,
   type Message,
 } from '@/api/tutor';
@@ -159,7 +158,6 @@ export default function ChatPage() {
     setStreamingText('');
 
     try {
-      let useStreaming = true;
       await sendMessageStream(
         convId,
         text,
@@ -179,23 +177,14 @@ export default function ChatPage() {
           setMessages((prev) => [...prev, assistantMsg]);
           setSending(false);
         },
-        async () => {
-          useStreaming = false;
-          try {
-            setStreamingText('');
-            const result = await sendMessage(convId, text);
-            setMessages((prev) => {
-              const withoutTemp = prev.filter((m) => m.id !== tempUserMsg.id);
-              return [...withoutTemp, result.user_message, result.assistant_message];
-            });
-          } catch (innerErr: unknown) {
-            message.error(innerErr instanceof Error ? innerErr.message : '发送失败');
-          } finally {
-            setSending(false);
-          }
+        (error) => {
+          setStreamingText('');
+          setMessages((prev) => prev.filter((m) => m.id !== tempUserMsg.id));
+          setInputText((current) => current || text);
+          message.error(error.message, 8);
+          setSending(false);
         },
       );
-      if (!useStreaming) return;
     } catch (err: unknown) {
       message.error(err instanceof Error ? err.message : '发送失败');
       setSending(false);

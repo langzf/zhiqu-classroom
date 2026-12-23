@@ -1,5 +1,5 @@
 """
-shared.llm_client — 统一 LLM 调用层
+infrastructure.external.llm_client — 统一 LLM 调用层
 ════════════════════════════════════
 基于 openai SDK（兼容 DeepSeek / 其他 OpenAI-compatible 接口）
 
@@ -11,7 +11,7 @@ shared.llm_client — 统一 LLM 调用层
   5. 错误处理 & 自动重试
 
 使用方式：
-  from shared.llm_client import get_llm_client
+  from infrastructure.external.llm_client import get_llm_client
 
   client = get_llm_client()
   reply = await client.chat("你好")
@@ -21,15 +21,72 @@ shared.llm_client — 统一 LLM 调用层
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import asyncio
+import time
+from dataclasses import dataclass
 from typing import AsyncIterator, Optional
 
 import structlog
-from openai import AsyncOpenAI, APIConnectionError, APIStatusError, RateLimitError
+from openai import AsyncOpenAI, APIConnectionError, APIStatusError, APITimeoutError, RateLimitError
 
 from config import get_settings
+from shared.logging import report_trace_event, span_id_var, trace_id_var
 
 logger = structlog.get_logger()
+
+
+class ModelCallError(Exception):
+    messages = {
+        "model": "模型不存在或当前分组无可用渠道，请核对模型名称大小写和分组",
+        "protocol": "渠道不支持该接口，请检查调用协议和供应商地址",
+        "auth": "模型鉴权失败，请检查密钥及权限",
+        "quota": "模型额度不足，请检查余额和配额",
+        "rate": "模型请求受限，请稍后重试",
+        "timeout": "模型请求超时",
+        "connection": "无法连接模型服务",
+        "parameters": "模型请求参数不受支持，请检查模型配置",
+        "interrupted": "模型输出中断或未完成",
+        "empty": "模型没有返回可用文本",
+        "upstream": "模型服务异常，请查看调用日志",
+    }
+
+    def __init__(self, category, status=None):
+        self.category = category
+        self.status = status
+        self.retryable = category in {"connection", "timeout", "rate"} or (
+            category == "upstream" and status in (500, 502, 503, 504)
+        )
+        super().__init__(self.messages[category] + (f"（HTTP {status}）" if status else ""))
+
+
+def classify_error(exc) -> ModelCallError:
+    if isinstance(exc, ModelCallError):
+        return exc
+    status = getattr(exc, "status_code", None)
+    detail = f"{getattr(exc, 'code', '')} {exc}".lower()
+    if "model_not_found" in detail or "no available channel" in detail:
+        category = "model"
+    elif "convert_request_failed" in detail or "endpoint not supported" in detail:
+        category = "protocol"
+    elif status == 402 or any(k in detail for k in ("quota", "insufficient_balance", "余额不足")):
+        category = "quota"
+    elif status in (401, 403):
+        category = "auth"
+    elif status == 429:
+        category = "rate"
+    elif isinstance(exc, APITimeoutError) or status in (408, 504):
+        category = "timeout"
+    elif isinstance(exc, APIConnectionError):
+        category = "connection"
+    elif status == 404:
+        category = "protocol"
+    elif status in (400, 422):
+        category = "parameters"
+    elif getattr(exc, "type", "") == "response.incomplete":
+        category = "interrupted"
+    else:
+        category = "upstream"
+    return ModelCallError(category, status)
 
 # ── 数据结构 ─────────────────────────────────────────
 
@@ -57,6 +114,7 @@ class StreamChunk:
     """流式输出的单个片段"""
     delta: str  # 增量文本
     finish_reason: Optional[str] = None
+    usage: tuple[int, int, int] | None = None
 
 
 @dataclass
@@ -89,12 +147,19 @@ class LLMClient:
         embedding_model: str = "text-embedding-v3",
         timeout: float = 60.0,
         max_retries: int = 2,
+        api_protocol: str = "chat_completions",
+        stream_enabled: bool = True,
     ) -> None:
         import httpx
 
         # 强制 IPv4 以避免 IPv6 连接被拒的问题（Windows + 部分云 API 端点）
         transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0")
-        http_client = httpx.AsyncClient(transport=transport)
+        if api_protocol not in ("chat_completions", "responses"):
+            raise ValueError("Unsupported API protocol")
+        self.api_protocol = api_protocol
+        self.stream_enabled = stream_enabled
+        self.max_retries = max_retries
+        http_client = httpx.AsyncClient(transport=transport, timeout=timeout)
 
         self._client = AsyncOpenAI(
             api_key=api_key,
@@ -104,131 +169,146 @@ class LLMClient:
             http_client=http_client,
         )
         self.default_model = default_model
+        # Chat retries are classified here. Keep the SDK's retry policy for embeddings.
+        self._chat_client = self._client.with_options(max_retries=0)
         self.embedding_model = embedding_model
 
         logger.info(
             "llm_client_initialized",
-            base_url=base_url,
+            protocol=api_protocol,
             default_model=default_model,
             embedding_model=embedding_model,
         )
 
-    # ── Chat Completion（非流式）────────────────────
+    @classmethod
+    def from_config(cls, config):
+        return cls(
+            api_key=config.api_key, base_url=config.base_url, default_model=config.model_name,
+            api_protocol=config.api_protocol, stream_enabled=config.stream_enabled,
+            timeout=config.timeout_seconds, max_retries=config.max_retries,
+        )
+
+    async def close(self):
+        await self._client.close()
 
     async def chat(
-        self,
-        user_content: str,
-        *,
-        system_prompt: Optional[str] = None,
-        history: Optional[list[ChatMessage]] = None,
-        model: Optional[str] = None,
-        temperature: float = 0.7,
-        max_tokens: int = 2048,
+        self, user_content: str, *, system_prompt=None, history=None, model=None,
+        temperature: float = 0.7, max_tokens: int | None = 2048,
     ) -> ChatResult:
-        """
-        非流式 chat completion
-
-        Args:
-            user_content: 用户消息
-            system_prompt: 系统提示词（可选）
-            history: 历史消息列表（可选）
-            model: 模型名（默认用 self.default_model）
-            temperature: 采样温度
-            max_tokens: 最大输出 token 数
-
-        Returns:
-            ChatResult 包含回复内容和 token 用量
-        """
-        messages = self._build_messages(user_content, system_prompt, history)
-        model_name = model or self.default_model
-
-        try:
-            response = await self._client.chat.completions.create(
-                model=model_name,
-                messages=[{"role": m.role, "content": m.content} for m in messages],
-                temperature=temperature,
-                max_tokens=max_tokens,
-                stream=False,
-            )
-
-            choice = response.choices[0]
-            usage = response.usage
-
-            result = ChatResult(
-                content=choice.message.content or "",
-                model_name=response.model,
-                prompt_tokens=usage.prompt_tokens if usage else 0,
-                completion_tokens=usage.completion_tokens if usage else 0,
-                total_tokens=usage.total_tokens if usage else 0,
-                finish_reason=choice.finish_reason or "stop",
-            )
-
-            logger.info(
-                "llm_chat_completed",
-                model=result.model_name,
-                prompt_tokens=result.prompt_tokens,
-                completion_tokens=result.completion_tokens,
-                finish_reason=result.finish_reason,
-            )
-            return result
-
-        except RateLimitError as e:
-            logger.error("llm_rate_limited", error=str(e))
-            raise
-        except APIConnectionError as e:
-            logger.error("llm_connection_error", error=str(e))
-            raise
-        except APIStatusError as e:
-            logger.error(
-                "llm_api_error",
-                status_code=e.status_code,
-                error=str(e),
-            )
-            raise
-
-    # ── Chat Completion（流式）──────────────────────
+        # Some Responses gateways only accept streaming, even for synchronous callers.
+        result = ChatResult(content="", model_name=model or self.default_model)
+        async for chunk in self._run(
+            user_content, system_prompt, history, result.model_name, temperature, max_tokens,
+            stream=self.api_protocol == "responses" and self.stream_enabled,
+        ):
+            result.content += chunk.delta
+            if chunk.finish_reason:
+                result.finish_reason = chunk.finish_reason
+            if chunk.usage:
+                result.prompt_tokens, result.completion_tokens, result.total_tokens = chunk.usage
+        return result
 
     async def chat_stream(
-        self,
-        user_content: str,
-        *,
-        system_prompt: Optional[str] = None,
-        history: Optional[list[ChatMessage]] = None,
-        model: Optional[str] = None,
-        temperature: float = 0.7,
-        max_tokens: int = 2048,
+        self, user_content: str, *, system_prompt=None, history=None, model=None,
+        temperature: float = 0.7, max_tokens: int | None = 2048,
     ) -> AsyncIterator[StreamChunk]:
-        """
-        流式 chat completion（SSE 场景用）
+        async for chunk in self._run(
+            user_content, system_prompt, history, model or self.default_model,
+            temperature, max_tokens, stream=self.stream_enabled,
+        ):
+            yield chunk
 
-        Usage:
-            async for chunk in client.chat_stream("你好"):
-                print(chunk.delta, end="", flush=True)
-        """
-        messages = self._build_messages(user_content, system_prompt, history)
-        model_name = model or self.default_model
+    async def _run(self, content, prompt, history, model, temperature, max_tokens, stream):
+        responses = self.api_protocol == "responses"
+        path = "/responses" if responses else "/chat/completions"
+        messages = self._build_messages(content, None if responses else prompt, history)
+        payload = dict(
+            model=model, stream=stream,
+            extra_headers={k: v for k, v in {
+                "x-trace-id": trace_id_var.get(), "x-parent-span-id": span_id_var.get(),
+            }.items() if v},
+        )
+        items = [{"role": m.role, "content": m.content} for m in messages]
+        if responses:
+            payload.update(input=items, store=False)
+            if prompt:
+                payload["instructions"] = prompt
+            if max_tokens:
+                payload["max_output_tokens"] = max_tokens
+        else:
+            payload.update(messages=items, temperature=temperature, max_tokens=max_tokens or 2048)
 
-        try:
-            stream = await self._client.chat.completions.create(
-                model=model_name,
-                messages=[{"role": m.role, "content": m.content} for m in messages],
-                temperature=temperature,
-                max_tokens=max_tokens,
-                stream=True,
-            )
+        started = time.monotonic()
+        meta = {"model": model, "protocol": self.api_protocol, "stream": stream}
+        emitted = False
+        for attempt in range(self.max_retries + 1):
+            meta["attempt"] = attempt + 1
+            try:
+                async for chunk in self._responses(payload) if responses else self._completions(payload):
+                    emitted |= bool(chunk.delta.strip())
+                    yield chunk
+                if not emitted:
+                    raise ModelCallError("empty")
+            except Exception as exc:
+                failure = classify_error(exc)
+                retry = not emitted and failure.retryable and attempt < self.max_retries
+                details = {**meta, "category": failure.category, "exceptionType": type(exc).__name__,
+                           "durationMs": int((time.monotonic() - started) * 1000)}
+                logger.warning("model_call_failed", **details, status=failure.status)
+                report_trace_event(
+                    level="warn" if retry else "error", message="model_call_failed",
+                    method="POST", path=path, status_code=failure.status, meta=details,
+                    error=failure,
+                )
+                if not retry:
+                    raise failure from None
+                await asyncio.sleep(min(0.5 * 2**attempt, 4))
+            else:
+                report_trace_event(
+                    level="info", message="model_call_completed", path=path, method="POST",
+                    status_code=200, meta={**meta, "durationMs": int((time.monotonic() - started) * 1000)},
+                )
+                return
 
-            async for chunk in stream:
-                if chunk.choices:
-                    delta = chunk.choices[0].delta
-                    finish = chunk.choices[0].finish_reason
-                    yield StreamChunk(
-                        delta=delta.content or "",
-                        finish_reason=finish,
-                    )
+    async def _completions(self, payload):
+        response = await self._chat_client.chat.completions.create(**payload)
+        if not payload["stream"]:
+            choice = response.choices[0]
+            u = response.usage
+            yield StreamChunk(choice.message.content or "", choice.finish_reason,
+                              (u.prompt_tokens, u.completion_tokens, u.total_tokens) if u else None)
+            return
+        finished = False
+        async with response:
+            async for event in response:
+                if event.choices:
+                    choice = event.choices[0]
+                    finished |= choice.finish_reason is not None
+                    yield StreamChunk(choice.delta.content or "", choice.finish_reason)
+        if not finished:
+            raise ModelCallError("interrupted")
 
-        except (RateLimitError, APIConnectionError, APIStatusError) as e:
-            logger.error("llm_stream_error", error=str(e))
-            raise
+    async def _responses(self, payload):
+        response = await self._chat_client.responses.create(**payload)
+        streamed = payload["stream"]
+        if streamed:
+            stream = response
+            async with stream:
+                async for event in stream:
+                    if event.type == "response.output_text.delta":
+                        yield StreamChunk(event.delta)
+                    elif event.type == "response.completed":
+                        response = event.response
+                        break
+                    elif event.type in ("response.failed", "response.incomplete", "error"):
+                        raise classify_error(getattr(getattr(event, "response", None), "error", None) or event)
+                else:
+                    raise ModelCallError("interrupted")
+        if response.status != "completed":
+            raise classify_error(response.error or response)
+        u = response.usage
+        yield StreamChunk("" if streamed else response.output_text, "stop",
+                          (u.input_tokens, u.output_tokens, u.total_tokens) if u else None)
 
     # ── Embedding ──────────────────────────────────
 

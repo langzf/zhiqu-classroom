@@ -99,27 +99,29 @@ export async function sendMessageStream(
       const decoder = new TextDecoder();
       let fullText = '';
 
-      while (true) {
+      let pending = '';
+      let completed = false;
+      while (!completed) {
         const { done, value } = await reader.read();
-        if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        // Parse SSE lines
-        const lines = chunk.split('\n');
+        if (done) throw new Error('模型响应中断');
+        pending += decoder.decode(value, { stream: true });
+        const lines = pending.split('\n');
+        pending = lines.pop() || '';
         for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const data = line.slice(6);
-            if (data === '[DONE]') continue;
-            try {
-              const parsed = JSON.parse(data);
-              const text = parsed?.choices?.[0]?.delta?.content || parsed?.content || parsed?.text || data;
-              fullText += text;
-              onChunk(text);
-            } catch {
-              // Plain text SSE
-              fullText += data;
-              onChunk(data);
-            }
+          if (!line.startsWith('data: ')) continue;
+          const data = line.slice(6).trimEnd();
+          if (data === '[DONE]') {
+            completed = true;
+            break;
           }
+          const parsed = JSON.parse(data);
+          if (parsed.error) {
+            await reader.cancel();
+            throw new Error(parsed.error);
+          }
+          const text = parsed?.choices?.[0]?.delta?.content || parsed.content || parsed.text || '';
+          fullText += text;
+          onChunk(text);
         }
       }
       onDone?.(fullText);

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -55,7 +55,14 @@ class ModelProviderDetail(ModelProviderOut):
 
 # ── ModelConfig ───────────────────────────────────────
 
-class ModelConfigCreate(BaseModel):
+class ChatOptions(BaseModel):
+    api_protocol: Literal["chat_completions", "responses"] = "chat_completions"
+    stream_enabled: bool = True
+    timeout_seconds: int = Field(60, ge=1, le=300)
+    max_retries: int = Field(2, ge=0, le=5)
+
+
+class ModelConfigCreate(ChatOptions):
     provider_id: UUID = Field(..., description="所属供应商 ID")
     model_name: str = Field(..., max_length=100, description="模型标识，如 gpt-4o")
     display_name: str = Field(..., max_length=100, description="前端显示名称")
@@ -71,7 +78,7 @@ class ModelConfigCreate(BaseModel):
     sort_order: int = Field(0)
 
 
-class ModelConfigUpdate(BaseModel):
+class ModelConfigUpdate(ChatOptions):
     provider_id: Optional[UUID] = None
     model_name: Optional[str] = Field(None, max_length=100)
     display_name: Optional[str] = Field(None, max_length=100)
@@ -81,7 +88,7 @@ class ModelConfigUpdate(BaseModel):
     sort_order: Optional[int] = None
 
 
-class ModelConfigOut(IdTimestampSchema):
+class ModelConfigOut(IdTimestampSchema, ChatOptions):
     provider_id: UUID
     model_name: str
     display_name: str
@@ -131,7 +138,7 @@ class SceneModelBindingDetail(SceneModelBindingOut):
 
 # ── ResolvedModel（业务调用时使用） ────────────────────
 
-class ResolvedModel(BaseModel):
+class ResolvedModel(ChatOptions):
     """场景解析后的完整模型配置，供业务代码直接使用"""
     scene_key: str
     provider_type: str

@@ -102,7 +102,7 @@ async def send_message(
     """
 
     async def event_generator() -> AsyncGenerator[str, None]:
-        async for chunk in svc.send_and_reply_stream(conv_id, data.content):
+        async for chunk in svc.send_and_reply_stream(conv_id, data.content, admin=True):
             yield chunk
 
     return StreamingResponse(
