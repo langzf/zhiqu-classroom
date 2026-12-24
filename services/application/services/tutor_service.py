@@ -10,12 +10,13 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import structlog
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from infrastructure.persistence.models import Conversation, Message
 from infrastructure.persistence.models.base import generate_uuid7
-from shared.exceptions import ForbiddenError, NotFoundError, ValidationError
+from shared.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from shared.tutor_context import TutorContext
 
 logger = structlog.get_logger()
 
@@ -72,8 +73,9 @@ def _needs_chinese_retry(text: str) -> bool:
 class TutorService:
     """AI Tutor 核心服务"""
 
-    def __init__(self, db: AsyncSession) -> None:
+    def __init__(self, db: AsyncSession, *, student_id: str | None) -> None:
         self.db = db
+        self.student_id = student_id  # None only for the admin dependency
 
     # ── 会话 CRUD ─────────────────────────────────────
 
@@ -85,6 +87,8 @@ class TutorService:
         context: Optional[dict] = None,
     ) -> Conversation:
         """创建新会话"""
+        if self.student_id is not None and student_id != self.student_id:
+            raise ForbiddenError()
         scene = _normalize_scene(scene)
         conv = Conversation(
             id=str(generate_uuid7()),
@@ -110,10 +114,18 @@ class TutorService:
             Conversation.id == conversation_id,
             Conversation.deleted_at.is_(None),
         )
+        if self.student_id is not None:
+            stmt = stmt.where(Conversation.student_id == self.student_id)
         result = await self.db.execute(stmt)
         conv = result.scalar_one_or_none()
         if not conv:
             raise NotFoundError("conversation", conversation_id)
+        return conv
+
+    async def require_active(self, conversation_id: str) -> Conversation:
+        conv = await self.get_conversation(conversation_id)
+        if conv.status != "active":
+            raise ValidationError(f"会话状态 {conv.status}，无法发送消息")
         return conv
 
     async def list_conversations(
@@ -129,7 +141,9 @@ class TutorService:
             Conversation.deleted_at.is_(None),
             Conversation.status == status,
         )
-        if student_id:
+        if self.student_id is not None:
+            student_id = self.student_id
+        if student_id is not None:
             base = base.where(Conversation.student_id == student_id)
         if scene:
             base = base.where(Conversation.scene == scene)
@@ -204,6 +218,25 @@ class TutorService:
         result = await self.db.execute(items_stmt)
         return list(result.scalars().all()), total
 
+    async def _record_turn(self, conversation_id: str, content: str):
+        # Recheck scope when publishing, not only before waiting on the gateway.
+        stmt = update(Conversation).where(
+            Conversation.id == conversation_id, Conversation.status == "active",
+            Conversation.deleted_at.is_(None),
+        )
+        if self.student_id is not None:
+            stmt = stmt.where(Conversation.student_id == self.student_id)
+        changed = await self.db.scalar(stmt.values(
+            message_count=Conversation.message_count + 2,
+            last_message_at=datetime.now(timezone.utc),
+            title=case(
+                ((Conversation.message_count == 0) & (func.coalesce(Conversation.title, "") == ""), content[:50]),
+                else_=Conversation.title,
+            ),
+        ).returning(Conversation.id))
+        if changed is None:
+            raise ConflictError("会话已变更，无法保存回复，请刷新后重试")
+
     async def send_message(
         self,
         conversation_id: str,
@@ -216,10 +249,7 @@ class TutorService:
 
         同步接口在回复完整后返回，供语音合成使用。
         """
-        conv = await self.get_conversation(conversation_id)
-
-        if conv.status != "active":
-            raise ValidationError(f"会话状态 {conv.status}，无法发送消息")
+        conv = await self.require_active(conversation_id)
 
         # 1. 准备用户消息，等模型成功后再一起入库
         user_msg = Message(
@@ -231,6 +261,7 @@ class TutorService:
         )
         # 2. 调用 LLM 获取回复
         ai_reply = await self._call_llm(conv, content, response_language=response_language)
+        await self._record_turn(conversation_id, content)
         self.db.add(user_msg)
 
         # 3. 保存 AI 回复
@@ -245,14 +276,6 @@ class TutorService:
         )
         self.db.add(assistant_msg)
 
-        # 4. 更新会话冗余字段
-        conv.message_count += 2
-        conv.last_message_at = datetime.now(timezone.utc)
-
-        # 5. 自动生成标题（首次对话）
-        if conv.message_count == 2 and not conv.title:
-            conv.title = content[:50]
-
         await self.db.flush()
 
         logger.info(
@@ -263,6 +286,16 @@ class TutorService:
             token_count=ai_reply.get("token_count"),
         )
         return user_msg, assistant_msg
+
+    async def _pilot_reply(self, conv, content, resolved, llm):
+        from application.services.agent_pilot import execute_pilot, pilot_intent
+
+        tool = pilot_intent(content, self.student_id)
+        if not tool:
+            return None
+        if tool == "unsupported_progress_scope":
+            return "暂不支持按时间范围统计任务进度，目前只能查询全部自主学习任务的完成情况。"
+        return await execute_pilot(self.db, self.student_id, conv.id, content, tool, resolved, llm)
 
     async def _call_llm(
         self,
@@ -298,6 +331,9 @@ class TutorService:
 
         llm = LLMClient.from_config(resolved)
         try:
+            progress = await self._pilot_reply(conv, user_content, resolved, llm)
+            if progress is not None:
+                return {"content": progress, "token_count": None, "model_name": resolved.model_name}
             result = await llm.chat(
                 user_content=user_content,
                 system_prompt=system_prompt,
@@ -397,17 +433,11 @@ class TutorService:
 
         # 上下文信息（如果有）
         ctx_parts = []
-        if conv.context:
-            if conv.context.get("student_grade"):
-                ctx_parts.append(f"学生年级：{conv.context['student_grade']}")
-            if conv.context.get("difficulty"):
-                ctx_parts.append(f"难度偏好：{conv.context['difficulty']}/5")
-            if conv.context.get("system_prompt_override"):
-                # 允许任务指定自定义 prompt 覆盖
-                return (
-                    f"{conv.context['system_prompt_override']}"
-                    f"{_language_instruction(user_content, response_language)}"
-                )
+        hints = TutorContext.from_stored(conv.context)
+        if hints.get("student_grade"):
+            ctx_parts.append(f"学生年级：{hints['student_grade']}")
+        if hints.get("difficulty"):
+            ctx_parts.append(f"难度偏好：{hints['difficulty']}/5")
 
         ctx_str = "；".join(ctx_parts)
         context_line = f"\n学生信息：{ctx_str}" if ctx_str else ""
@@ -444,7 +474,11 @@ class TutorService:
 
     async def get_message(self, message_id: str) -> Message:
         """获取单条消息"""
-        stmt = select(Message).where(Message.id == message_id)
+        stmt = select(Message).join(Conversation, Message.conversation_id == Conversation.id).where(
+            Message.id == message_id, Conversation.deleted_at.is_(None),
+        )
+        if self.student_id is not None:
+            stmt = stmt.where(Conversation.student_id == self.student_id)
         result = await self.db.execute(stmt)
         msg = result.scalar_one_or_none()
         if not msg:
@@ -470,7 +504,7 @@ class TutorService:
         )
 
     async def send_and_reply_stream(
-        self, conversation_id: str, content: str, role: str = "user", *, admin: bool = False,
+        self, conversation_id: str, content: str, role: str = "user", *, admin: bool = False, claim=None,
     ):
         import json
 
@@ -479,7 +513,7 @@ class TutorService:
         from infrastructure.external.llm_client import LLMClient, ModelCallError
         from shared.logging import report_trace_event
 
-        conv = await self.get_conversation(conversation_id)
+        conv = await self.require_active(conversation_id)
         history = await self._load_history(conv.id, limit=20)
         llm = None
         full_content = []
@@ -487,27 +521,36 @@ class TutorService:
         try:
             resolved = await ModelConfigService(self.db, get_settings()).resolve_model("tutor_chat")
             llm = LLMClient.from_config(resolved)
-            async for chunk in llm.chat_stream(
-                user_content=content,
-                system_prompt=self._build_system_prompt(conv, content),
-                history=history,
-                temperature=resolved.temperature,
-                max_tokens=resolved.max_tokens,
-            ):
-                if chunk.usage:
-                    token_count = chunk.usage[2]
-                if chunk.delta:
-                    full_content.append(chunk.delta)
-                    payload = json.dumps({"content": chunk.delta}, ensure_ascii=False)
-                    yield f"data: {payload}\n\n"
+            progress = await self._pilot_reply(conv, content, resolved, llm)
+            if progress is not None:
+                full_content.append(progress)
+                token_count = None
+            else:
+                async for chunk in llm.chat_stream(
+                    user_content=content,
+                    system_prompt=self._build_system_prompt(conv, content),
+                    history=history,
+                    temperature=resolved.temperature,
+                    max_tokens=resolved.max_tokens,
+                ):
+                    if chunk.usage:
+                        token_count = chunk.usage[2]
+                    if chunk.delta:
+                        full_content.append(chunk.delta)
+                        payload = json.dumps({"content": chunk.delta}, ensure_ascii=False)
+                        yield f"data: {payload}\n\n"
         except Exception as exc:
+            await self.db.rollback()
+            if claim:
+                await claim.release(self.db)
             reason = str(exc) if isinstance(exc, ModelCallError) else "模型配置解析失败，请检查场景绑定及供应商"
             report_trace_event(
                 level="error", message="tutor_stream_failed",
                 meta={"conversationId": conversation_id, "exceptionType": type(exc).__name__,
                       "reason": reason},
             )
-            error = {"error": reason} if admin else {"content": "抱歉，AI 暂时无法响应，请稍后再试。"}
+            error = ({"error": reason} if admin else
+                     {"error" if claim else "content": "抱歉，AI 暂时无法响应，请稍后再试。"})
             yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
             yield "data: [DONE]\n\n"
             return
@@ -516,23 +559,29 @@ class TutorService:
                 await llm.close()
 
         # Only persist complete turns. The current input is appended once by LLMClient.
-        self.db.add_all([
-            Message(id=str(generate_uuid7()), conversation_id=conversation_id,
-                    role="user", content=content),
-            Message(id=str(generate_uuid7()), conversation_id=conversation_id,
-                    role="assistant", content="".join(full_content),
-                    token_count=token_count, model_name=resolved.model_name),
-        ])
-        conv.message_count = (conv.message_count or 0) + 2
-        conv.last_message_at = datetime.now(timezone.utc)
+        question = Message(id=str(generate_uuid7()), conversation_id=conversation_id,
+                           role="user", content=content)
+        answer = Message(id=str(generate_uuid7()), conversation_id=conversation_id,
+                         role="assistant", content="".join(full_content),
+                         token_count=token_count, model_name=resolved.model_name)
         try:
+            await self._record_turn(conversation_id, content)
+            self.db.add_all([question, answer])
+            if claim:
+                await claim.complete(self.db, question, answer)
             await self.db.commit()
         except Exception as exc:
             await self.db.rollback()
+            if claim:
+                await claim.release(self.db)
             report_trace_event(level="error", message="stream_db_save_failed",
                                meta={"conversationId": conversation_id, "exceptionType": type(exc).__name__})
-            payload = {"error" if admin else "content": "会话保存失败，请刷新后重试"}
+            payload = {"error" if admin or claim else "content": "会话保存失败，请刷新后重试"}
             yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        else:
+            # A pilot reply is a single complete event, so commit its run and messages first.
+            if progress is not None:
+                yield "data: " + json.dumps({"content": progress}, ensure_ascii=False) + "\n\n"
         yield "data: [DONE]\n\n"
 
     async def add_feedback(

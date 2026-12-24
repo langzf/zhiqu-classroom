@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from hashlib import sha256
 from uuid import UUID
 
 import structlog
@@ -25,7 +25,7 @@ from interfaces.schemas.model_config import (
     SceneModelBindingUpdate,
 )
 from shared.crypto import decrypt_api_key, encrypt_api_key
-from shared.exceptions import BusinessError, ConflictError, NotFoundError
+from shared.exceptions import ConflictError, NotFoundError
 
 log = structlog.get_logger(__name__)
 
@@ -416,7 +416,14 @@ class ModelConfigService:
         # 合并参数：default_params ← param_overrides
         merged = {**(config.default_params or {}), **(overrides or {})}
 
+        revision = "|".join(map(str, (
+            config.id, config.updated_at, provider.id, provider.updated_at,
+            config.model_name, config.api_protocol, config.stream_enabled,
+            self.settings.agent_gateway_version,
+        )))
         return ResolvedModel(
+            config_id=config.id,
+            config_revision=sha256(revision.encode()).hexdigest(),
             api_protocol=config.api_protocol,
             stream_enabled=config.stream_enabled,
             timeout_seconds=config.timeout_seconds,

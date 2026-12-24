@@ -18,6 +18,7 @@ from infrastructure.persistence.models.content import (
 )
 
 # ── learning ──
+from infrastructure.persistence.models.agent import AgentRun
 from infrastructure.persistence.models.learning import (
     Task,
     TaskItem,
@@ -62,6 +63,7 @@ __all__ = [
     "GeneratedResource",
     "PromptTemplate",
     # learning
+    "AgentRun",
     "Task",
     "TaskItem",
     "TaskProgress",

@@ -214,7 +214,7 @@ class LearningTask(Base, TimestampMixin, SoftDeleteMixin):
     subject: Mapped[Optional[str]] = mapped_column(
         String(30), nullable=True, comment="学科"
     )
-    knowledge_point_ids: Mapped[Optional[dict]] = mapped_column(
+    knowledge_point_ids: Mapped[list[str] | dict | None] = mapped_column(
         JSONB, nullable=True, comment="关联知识点 ID 列表"
     )
     config: Mapped[Optional[dict]] = mapped_column(

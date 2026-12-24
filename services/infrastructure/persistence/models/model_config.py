@@ -9,11 +9,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
     Integer,
+    JSON,
     String,
     Text,
     UniqueConstraint,
@@ -131,6 +134,19 @@ class ModelConfig(Base):
     scene_bindings: Mapped[list[SceneModelBinding]] = relationship(
         "SceneModelBinding", back_populates="model_config"
     )
+
+
+class ModelToolCheck(Base):
+    __tablename__ = "model_tool_checks"
+
+    config_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False), ForeignKey("model_configs.id", ondelete="CASCADE"), primary_key=True,
+    )
+    revision: Mapped[str] = mapped_column(String(64), primary_key=True)
+    scenario: Mapped[str] = mapped_column(String(16), primary_key=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    passed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    detail: Mapped[dict] = mapped_column(JSON, nullable=False)
 
 
 class SceneModelBinding(Base):

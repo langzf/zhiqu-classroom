@@ -37,6 +37,8 @@ import { formatDate, isValidPhone } from '@zhiqu/shared/utils';
 
 ## 开发
 
+H5 与管理端共用 [TutorStream](src/utils/tutor-stream.ts)，按知趣课堂的单行 JSON SSE 协议处理跨包数据、错误和结束标识。仓库根目录用 Node 24 执行 `node --test packages/shared/tests/tutor-stream.test.mjs`。
+
 ```bash
 # 修改后会被 pnpm workspace 自动链接，无需手动构建
 # 如需单独构建

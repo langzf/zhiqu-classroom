@@ -11,7 +11,7 @@ from datetime import datetime
 from uuid import UUID
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import AliasPath, BaseModel, Field
 
 from interfaces.schemas.base import OrmBase
 
@@ -176,7 +176,7 @@ class LearningTaskUpdate(OrmBase):
     """更新学习任务"""
 
     status: Optional[str] = None
-    score: Optional[int] = None
+    score: Optional[int] = Field(None, ge=0, le=100)
     answer_snapshot: Optional[dict] = None
 
 
@@ -185,14 +185,16 @@ class LearningTaskOut(OrmBase):
 
     id: UUID
     student_id: UUID
-    knowledge_point_id: UUID
+    title: str
+    knowledge_point_id: Optional[UUID] = Field(None, validation_alias=AliasPath("knowledge_point_ids", 0))
     task_type: str
     status: str
-    source_resource_id: Optional[UUID]
-    score: Optional[int]
-    answer_snapshot: Optional[dict]
-    due_date: Optional[datetime]
-    completed_at: Optional[datetime]
+    source_resource_id: Optional[UUID] = Field(None, validation_alias=AliasPath("config", "source_resource_id"))
+    score: Optional[int] = Field(None, validation_alias=AliasPath("config", "score"))
+    score_source: Optional[str] = Field(None, validation_alias=AliasPath("config", "score_source"))
+    answer_snapshot: Optional[dict] = Field(None, validation_alias=AliasPath("config", "answer_snapshot"))
+    due_date: Optional[datetime] = Field(validation_alias="deadline")
+    completed_at: Optional[datetime] = Field(None, validation_alias=AliasPath("config", "completed_at"))
     created_at: datetime
     updated_at: datetime
 
@@ -208,7 +210,7 @@ class MasteryRecordOut(OrmBase):
     knowledge_point_id: UUID
     mastery_level: float
     attempt_count: int
-    last_attempt_at: Optional[datetime]
+    last_attempt_at: Optional[datetime] = Field(validation_alias="last_practiced_at")
     created_at: datetime
     updated_at: datetime
 
@@ -219,9 +221,9 @@ class MasteryRecordOut(OrmBase):
 class StudySessionCreate(OrmBase):
     """创建学习会话"""
 
-    student_id: UUID
+    student_id: Optional[UUID] = None
     knowledge_point_id: Optional[UUID] = None
-    session_type: str = "exercise"
+    session_type: str = Field("exercise", max_length=30)
 
 
 class StudySessionOut(OrmBase):
@@ -229,9 +231,9 @@ class StudySessionOut(OrmBase):
 
     id: UUID
     student_id: UUID
-    knowledge_point_id: Optional[UUID]
-    session_type: str
-    duration_seconds: int
-    events: Optional[list]
+    knowledge_point_id: Optional[UUID] = Field(None, validation_alias=AliasPath("summary", "knowledge_point_id"))
+    session_type: str = Field(validation_alias="activity_type")
+    duration_seconds: Optional[int]
+    events: Optional[list] = Field(None, validation_alias=AliasPath("summary", "events"))
     created_at: datetime
     updated_at: datetime

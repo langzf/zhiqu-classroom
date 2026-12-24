@@ -123,7 +123,7 @@ async def list_task_progress(
 async def create_learning_task(
     body: LearningTaskCreate, svc: LearningCoreSvc, admin: AdminUser,
 ):
-    task = await svc.create_task(body, created_by=admin.sub)
+    task = await svc.create_task(**body.model_dump())
     return ok(LearningTaskOut.model_validate(task).model_dump())
 
 
@@ -149,5 +149,5 @@ async def update_learning_task(
     task_id: UUID, body: LearningTaskUpdate,
     svc: LearningCoreSvc, _admin: AdminUser,
 ):
-    task = await svc.update_task(task_id, body)
+    task = await svc.update_task(task_id, **body.model_dump(exclude_unset=True))
     return ok(LearningTaskOut.model_validate(task).model_dump())

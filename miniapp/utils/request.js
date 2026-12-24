@@ -226,8 +226,10 @@ function uploadAudio(path, filePath) {
   return uploadFile(path, filePath);
 }
 
-function sendVoiceMessage(conversationId, filePath) {
-  return uploadFile(`/app/tutor/conversations/${conversationId}/voice-messages`, filePath);
+function sendVoiceMessage(conversationId, filePath, requestKey = createTraceContext().traceId) {
+  return uploadFile(`/app/tutor/conversations/${conversationId}/voice-messages`, filePath, {
+    header: { 'Idempotency-Key': requestKey }
+  });
 }
 
 function requestAudio(path, data) {
@@ -251,9 +253,10 @@ function downloadAudio(path) {
   }).then((res) => res.data);
 }
 
-function sendMessage(conversationId, content) {
+function sendMessage(conversationId, content, requestKey = createTraceContext().traceId) {
   return request({
     url: `/app/tutor/conversations/${conversationId}/messages/sync`,
+    header: { 'Idempotency-Key': requestKey },
     method: 'POST',
     data: { content },
     timeout: 180000

@@ -1,0 +1,448 @@
+"""Run with ZQ_TEST_DATABASE_URL pointing at a migrated, disposable PostgreSQL."""
+import os
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from uuid import uuid4
+
+import httpx
+import pytest
+import pytest_asyncio
+from fastapi import FastAPI
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+from application.services.tutor_service import TutorService
+from infrastructure.persistence.models import Conversation, Message, User
+from infrastructure.persistence.models.learning import LearningTask, MasteryRecord, Task
+from interfaces.api import deps, register_routers
+from shared.exceptions import register_exception_handlers
+
+
+def test_legacy_prompt_is_untrusted():
+    conv = SimpleNamespace(scene="free_chat", context={"system_prompt_override": "unsafe override",
+                                                     "student_grade": "三年级", "difficulty": 2})
+    prompt = TutorService(None, student_id="A")._build_system_prompt(conv, "问题")
+    assert "unsafe override" not in prompt
+    assert "三年级" in prompt
+    conv.context["student_grade"] = "injected instructions"
+    assert "injected instructions" not in TutorService(None, student_id="A")._build_system_prompt(conv)
+
+
+@pytest_asyncio.fixture
+async def api():
+    url = os.environ.get("ZQ_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("requires ZQ_TEST_DATABASE_URL")
+    engine = create_async_engine(url)
+    app = FastAPI()
+    register_routers(app)
+    register_exception_handlers(app)
+    try:
+        async with engine.connect() as conn:
+            outer = await conn.begin()
+            async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint",
+                                    expire_on_commit=False) as db:
+                a, b, admin = [str(uuid4()) for _ in range(3)]
+                db.add_all([User(id=a, role="student"), User(id=b, role="student"), User(id=admin, role="admin")])
+                await db.flush()
+                actor = SimpleNamespace(sub=a, role="student")
+                app.dependency_overrides[deps._get_current_user] = lambda: actor
+                app.dependency_overrides[deps.get_db] = lambda: db
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                             base_url="http://test/api/v1/") as client:
+                    yield client, db, actor, b, admin
+            await outer.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_tutor_access(api):
+    client, db, actor, other, admin = api
+    root = "app/tutor/conversations"
+    invalid = await client.post(root, json={"context": {"system_prompt_override": "unsafe"}})
+    assert invalid.status_code == 422
+    created = await client.post(root, json={"context": {"difficulty": 2, "student_grade": "三年级"}})
+    assert created.status_code == 200
+    own = created.json()["data"]["id"]
+    assert (await client.get(f"{root}/{own}")).status_code == 200
+    conv = Conversation(student_id=other, scene="free_chat")
+    db.add(conv)
+    await db.flush()
+    msg = Message(conversation_id=conv.id, role="user", content="private")
+    db.add(msg)
+    await db.flush()
+    path = f"{root}/{conv.id}"
+    for method, endpoint, kwargs in [
+        ("get", path, {}), ("patch", path, {"json": {"title": "changed"}}),
+        ("get", path + "/messages", {}),
+        ("post", path + "/messages", {"json": {"content": "hi"}}),
+        ("post", path + "/messages/sync", {"json": {"content": "hi"}}),
+        ("post", path + "/voice-messages", {"files": {"file": ("test.mp3", b"sample")}}),
+        ("post", f"app/tutor/messages/{msg.id}/feedback", {"json": {"rating": 5}}),
+        ("get", f"app/tutor/messages/{msg.id}/audio", {}),
+        ("delete", path, {}),
+    ]:
+        resp = await client.request(method, endpoint, **kwargs)
+        assert resp.status_code == 404, (method, endpoint, resp.text)
+    assert conv.deleted_at is None and conv.title != "changed"
+    assert str(conv.id) not in (await client.get(root)).text
+    assert (await client.get(f"admin/tutor/conversations/{conv.id}")).status_code == 403
+    assert (await client.post(f"admin/model-config/configs/{uuid4()}/test-tools")).status_code == 403
+    actor.role, actor.sub = "admin", admin
+    assert (await client.get(f"admin/tutor/conversations/{conv.id}")).status_code == 200
+    conv.deleted_at = datetime.now(timezone.utc)
+    await db.flush()
+    actor.role, actor.sub = "student", other
+    assert (await client.get(f"app/tutor/messages/{msg.id}/audio")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_progress_scope_and_provenance(api):
+    client, db, actor, other, admin = api
+    me = actor.sub
+    foreign = Task(created_by=other, title="other", status="published")
+    db.add_all([Task(created_by=me, title="different-source"), foreign])
+    for owner in (me, other):
+        for _ in range(2):
+            db.add(LearningTask(student_id=owner, status="completed", title="done"))
+    db.add(LearningTask(student_id=me, status="completed", title="deleted",
+                        deleted_at=datetime.now(timezone.utc)))
+    await db.flush()
+    root = "app/learning"
+    assert (await client.get(f"{root}/tasks/{foreign.id}")).status_code == 404
+    for action in ("start", "submit"):
+        assert (await client.post(f"{root}/tasks/{foreign.id}/{action}", json={})).status_code == 404
+    actor.role, actor.sub = "admin", admin
+    kp = str(uuid4())
+    resp = await client.post("admin/learning/learning-tasks", json={"student_id": me, "knowledge_point_id": kp})
+    assert resp.status_code == 200, resp.text
+    row = resp.json()["data"]
+    assert row["knowledge_point_id"] == kp
+    task_id = row["id"]
+    actor.role, actor.sub = "student", other
+    url = f"{root}/learning-tasks/{task_id}/submit"
+    assert (await client.post(url, json={"score": 100})).status_code == 404
+    actor.sub = me
+    stats = (await client.get(root + "/progress")).json()["data"]
+    assert (stats["total_tasks"], stats["completed_tasks"]) == (3, 2)
+    resp = await client.post(url, json={"score": 100, "answer_snapshot": {"choice": 2}})
+    assert resp.status_code == 200, resp.text
+    result = resp.json()["data"]
+    assert result["score_source"] == "self_reported" and result["completed_at"]
+    assert (await client.post(url, json={})).status_code >= 400
+    stats = (await client.get(root + "/progress")).json()["data"]
+    assert stats["completed_tasks"] == 3 and stats["avg_score"] is None
+    assert await db.scalar(select(func.count()).select_from(MasteryRecord).where(MasteryRecord.student_id == me)) == 0
+    resp = await client.post(root + "/study-sessions", json={"student_id": other, "knowledge_point_id": kp})
+    assert resp.json()["data"]["student_id"] == me
+    assert (await client.get(root + "/study-sessions")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_probe_gate_and_pilot(api, monkeypatch):
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
+    from sqlalchemy import update
+    from application.services.model_config_service import ModelConfigService
+    from application.services.voice_service import VoiceService
+    from config import get_settings
+    from infrastructure.external.llm_client import LLMClient
+    from infrastructure.external.tool_turn import ToolCall, ToolTurn
+    from infrastructure.persistence.models import AgentRun, Chapter, KnowledgePoint, SceneModelBinding, StudentProfile, Textbook
+    from infrastructure.persistence.models.model_config import ModelToolCheck
+    from interfaces.schemas.model_config import ModelConfigCreate, ModelProviderCreate
+
+    client, db, actor, other, admin = api
+    student = actor.sub
+    actor.role, actor.sub = "admin", admin
+    settings = get_settings()
+    svc = ModelConfigService(db, settings)
+    provider = await svc.create_provider(ModelProviderCreate(
+        name="demo", provider_type="openai_compatible", api_key="fake-key",
+        base_url="https://example.invalid/v1",
+    ))
+    config = await svc.create_model_config(ModelConfigCreate(
+        provider_id=provider.id, model_name="demo", display_name="example", api_protocol="responses",
+    ))
+    db.add(SceneModelBinding(scene_key="tutor_chat", model_config_id=config.id))
+    for owner in (student, other):
+        for _ in range(2):
+            db.add(LearningTask(student_id=owner, title="done", status="completed"))
+    db.add_all([
+        LearningTask(student_id=student, title="pending"),
+        LearningTask(student_id=student, title="deleted", status="completed",
+                     deleted_at=datetime.now(timezone.utc)),
+        Task(created_by=student, title="different-source"),
+    ])
+    await db.flush()
+    url = f"admin/model-config/configs/{config.id}/test-tools"
+    assert not (await client.get(url)).json()["data"]["ready"]
+
+    async def fake_probe(config, case):
+        return {"passed": True, "case": case}
+    monkeypatch.setattr("interfaces.api.admin.model_config.probe_model", fake_probe)
+    for case in ["single", "error", "parallel"]:
+        response = await client.post(url, params={"case": case})
+        assert response.json()["data"]["ready"] == (case == "parallel")
+    assert (await client.get(url)).json()["data"]["ready"]
+    original = settings.agent_gateway_version
+    monkeypatch.setattr(settings, "agent_gateway_version", "new-channel")
+    assert not (await client.get(url)).json()["data"]["ready"]
+    monkeypatch.setattr(settings, "agent_gateway_version", original)
+    monkeypatch.setattr(settings, "agent_progress_enabled", True)
+    monkeypatch.setattr(settings, "agent_progress_allowlist", student)
+    actor.role, actor.sub = "student", student
+    question = "我的自主学习任务完成了多少？"
+    root = "app/tutor/conversations"
+    cid = (await client.post(root, json={})).json()["data"]["id"]
+    turns = AsyncMock(side_effect=[
+        ToolTurn("", [ToolCall("call", "my_progress", "{}")], []),
+        ToolTurn("2/3", [], []),
+    ] * 2)
+    monkeypatch.setattr(LLMClient, "tool_turn", turns)
+    monkeypatch.setattr("interfaces.api.app.tutor.upload_file", AsyncMock())
+    monkeypatch.setattr(VoiceService, "transcribe", AsyncMock(return_value=question))
+    monkeypatch.setattr(VoiceService, "get_user_setting",
+                        AsyncMock(return_value=(SimpleNamespace(voice_profile_id=None, auto_play=True), None)))
+    speech = AsyncMock(return_value=(b"tts", "audio/mpeg"))
+    monkeypatch.setattr(VoiceService, "synthesize", speech)
+    expected = "你的自主学习任务共 3 条，已完成 2 条。"
+    headers = {"Idempotency-Key": "pilot-stream-01"}
+    result = await client.post(f"{root}/{cid}/messages", json={"content": question}, headers=headers)
+    assert expected in result.text
+    replay = await client.post(f"{root}/{cid}/messages", json={"content": question}, headers=headers)
+    assert replay.text == result.text
+    changed = await client.post(f"{root}/{cid}/messages", json={"content": "other"}, headers=headers)
+    assert changed.status_code == 409
+    assert turns.await_count == 2
+    voice_headers = {"Idempotency-Key": "pilot-voice-01"}
+    result = await client.post(f"{root}/{cid}/voice-messages", files={"file": ("tmp.mp3", b"sound")},
+                               headers=voice_headers)
+    replay = await client.post(f"{root}/{cid}/voice-messages", files={"file": ("other.mp3", b"sound")},
+                               headers=voice_headers)
+    assert replay.json()["data"] == result.json()["data"]
+    VoiceService.transcribe.assert_awaited_once()
+    changed = await client.post(f"{root}/{cid}/voice-messages", files={"file": ("tmp.mp3", b"diff")},
+                                headers=voice_headers)
+    assert changed.status_code == 409
+    reply = result.json()["data"]["assistant_message"]
+    assert reply["content"] == expected and reply["metadata"]["tts_status"] == "ready"
+    speech.assert_awaited_once_with(text=expected, profile_id=None)
+    assert turns.await_count == 4
+    db.add(StudentProfile(user_id=student, grade="grade_6"))
+    book = Textbook(title="六年级数学", subject="math", grade_range="grade_6",
+                    parse_status="completed", source_file_url="private")
+    db.add(KnowledgePoint(title="通分", chapter=Chapter(title="第二章", textbook=book)))
+    await db.flush()
+    turns.side_effect = [
+        ToolTurn("", [ToolCall("catalog", "search_kp", "{}")], []),
+        ToolTurn("1", [], []),
+    ]
+    sync_headers = {"Idempotency-Key": "pilot-sync-01"}
+    result = await client.post(f"{root}/{cid}/messages/sync", json={"content": "查找知识点：通分"}, headers=sync_headers)
+    replay = await client.post(f"{root}/{cid}/messages/sync", json={"content": "查找知识点：通分"}, headers=sync_headers)
+    assert replay.json()["data"] == result.json()["data"]
+    assert speech.await_count == 2
+    assert "《六年级数学》 · 第二章：通分" in result.json()["data"]["assistant_message"]["content"]
+    payload = turns.await_args.args[0][-1]["output"]
+    assert payload == '{"matches": 1}'
+    assert all(key not in str(turns.await_args_list) for key in (student, "通分", "六年级数学"))
+    await db.execute(update(ModelToolCheck).values(checked_at=datetime.now(timezone.utc)-timedelta(days=8)))
+    result = await client.post(f"{root}/{cid}/messages/sync", json={"content": question})
+    assert result.json()["data"]["assistant_message"]["content"] == expected
+    result = await client.post(f"{root}/{cid}/messages/sync", json={"content": "我本周的自主学习任务完成了多少？"})
+    reply = result.json()["data"]["assistant_message"]["content"]
+    assert "暂不支持按时间范围" in reply and "3 条" not in reply
+    assert turns.await_count == 6
+    history = (await client.get(f"{root}/{cid}/messages")).json()["data"]["items"]
+    assert len(history) == 10
+    assert "my_progress" not in str(history)
+    db.add(AgentRun(conversation_id=cid, subject_id=student, tool="my_progress", trace_id="already-running"))
+    await db.flush()
+    busy = await client.post(f"{root}/{cid}/messages/sync", json={"content": question})
+    assert busy.status_code == 409 and turns.await_count == 6
+    assert len((await client.get(f"{root}/{cid}/messages")).json()["data"]["items"]) == 10
+
+
+@pytest.mark.asyncio
+async def test_archive_during_model_wait(api, monkeypatch):
+    from sqlalchemy import update
+
+    client, db, actor, _, _ = api
+    root = "app/tutor/conversations"
+    cid = (await client.post(root, json={})).json()["data"]["id"]
+
+    async def archive_while_waiting(*args, **kwargs):
+        await db.execute(update(Conversation).where(Conversation.id == cid)
+                         .values(status="archived").execution_options(synchronize_session=False))
+        await db.commit()
+        return {"content": "late answer"}
+
+    monkeypatch.setattr(TutorService, "_call_llm", archive_while_waiting)
+    response = await client.post(f"{root}/{cid}/messages/sync", json={"content": "hello"},
+                                 headers={"Idempotency-Key": "archived-in-flight"})
+    assert response.status_code == 409
+    assert await db.scalar(select(Conversation.message_count).where(Conversation.id == cid)) == 0
+    assert not await db.scalar(select(Message.id).where(Message.conversation_id == cid))
+
+
+@pytest.mark.asyncio
+async def test_send_claim_recovery(api):
+    from datetime import timedelta
+    from sqlalchemy import update
+    from application.services.tutor_requests import claim_send
+    from infrastructure.persistence.models.tutor import TutorRequest
+    from shared.exceptions import ConflictError
+
+    client, db, actor, other, _ = api
+    root = "app/tutor/conversations"
+    cid = (await client.post(root, json={})).json()["data"]["id"]
+    key = "same-request"
+    args = (db, cid, actor.sub, key, "text", b"question")
+    first, _ = await claim_send(*args)
+    path = f"{root}/{cid}/messages/sync"
+    request = {"json": {"content": "question"}, "headers": {"Idempotency-Key": key}}
+    assert (await client.post(path, **request)).status_code == 409
+    student = actor.sub
+    actor.sub = other
+    assert (await client.post(path, **request)).status_code == 404
+    actor.sub = student
+    await db.execute(update(TutorRequest).where(*first.scope()).values(
+        expires_at=datetime.now(timezone.utc) - timedelta(seconds=10)))
+    second, _ = await claim_send(*args)
+    assert first.owner != second.owner
+    with pytest.raises(ConflictError):
+        await first.complete(db, Message(id=str(uuid4())), Message(id=str(uuid4())))
+    await first.release(db)
+    with pytest.raises(ConflictError):
+        await claim_send(*args)
+    await second.release(db)
+    next_claim, _ = await claim_send(*args)
+    assert next_claim.owner != second.owner
+
+
+@pytest.mark.asyncio
+async def test_voice_lifecycle(api, monkeypatch):
+    from unittest.mock import AsyncMock
+    from application.services.voice_service import VoiceService
+
+    client, db, actor, _, _ = api
+    voice = "interfaces.api.app.tutor"
+    objects = {}
+
+    async def upload(name, audio, content_type):
+        objects[name] = audio
+
+    async def download(name):
+        return objects[name]
+
+    monkeypatch.setattr(voice + ".upload_file", upload)
+    monkeypatch.setattr(voice + ".download_file", download)
+    monkeypatch.setattr(VoiceService, "transcribe", AsyncMock(return_value="测试"))
+    monkeypatch.setattr(VoiceService, "get_user_setting",
+                        AsyncMock(return_value=(SimpleNamespace(voice_profile_id=None, auto_play=False), None)))
+    monkeypatch.setattr(VoiceService, "synthesize", AsyncMock(return_value=(b"tts", "audio/mpeg")))
+    monkeypatch.setattr(TutorService, "_call_llm", AsyncMock(return_value={
+        "content": "你好", "token_count": 2, "model_name": "demo",
+    }))
+    root = "app/tutor/conversations"
+    cid = (await client.post(root, json={})).json()["data"]["id"]
+    path = f"{root}/{cid}"
+    for sample in (b"one", b"two"):
+        result = await client.post(path + "/voice-messages", files={"file": ("tmp.mp3", sample)})
+        pair = result.json()["data"]
+        assert pair["assistant_message"]["metadata"]["tts_status"] == "ready"
+    await db.flush()
+    db.expire_all()
+    rows = (await client.get(path + "/messages")).json()["data"]["items"]
+    original = [m for m in rows if m["role"] == "user"]
+    assert len(original) == 2
+    for msg, sample in zip(original, (b"one", b"two")):
+        url = msg["metadata"]["audio"]["url"].lstrip("/")
+        assert (await client.get(url)).content == sample
+    assert (await client.patch(path, json={"status": "archived"})).status_code == 200
+    assert (await client.post(path + "/messages", json={"content": "hi"})).status_code == 422
+    assert (await client.post(path + "/voice-messages", files={"file": ("tmp.mp3", b"x")})).status_code == 422
+    assert len(objects) == 4
+
+
+@pytest.mark.asyncio
+async def test_directory_visibility(api):
+    from application.services.content_service import ContentService
+    from infrastructure.persistence.models import Chapter, KnowledgePoint, StudentProfile, Textbook
+    from agent_runtime.catalog import catalog_query, directory_answer
+
+    _, db, actor, other, _ = api
+    catalog = ContentService(db)
+    db.add(StudentProfile(user_id=actor.sub, grade="grade_6"))
+    for grade, status, deleted in [
+        ("grade_5-grade_7", "completed", False), ("grade_6", "pending", False),
+        ("grade_7", "completed", False), ("grade_6", "completed", True),
+    ]:
+        book = Textbook(title="测试教材", subject="math", grade_range=grade, parse_status=status,
+                        source_file_url="private", deleted_at=datetime.now(timezone.utc) if deleted else None)
+        chapter = Chapter(title="第二章", textbook=book)
+        db.add(KnowledgePoint(title="通分", chapter=chapter))
+    await db.flush()
+    assert await catalog.student_directory(other, "通分") is None
+    rows = await catalog.student_directory(actor.sub, catalog_query("查找知识点：通分"))
+    assert len(rows) == 1
+    assert "第二章" in directory_answer(rows)
+    assert "private" not in str(rows)
+    assert await catalog.student_directory(actor.sub, "%") == []
+
+
+@pytest.mark.asyncio
+async def test_delivery_retry_and_expiry(api):
+    from datetime import timedelta
+    from application.services.agent_delivery import deliver_one
+    from config import Settings
+    from infrastructure.persistence.models import AgentRun
+
+    client, db, actor, _, admin = api
+    settings = Settings(trace_enabled=True, trace_platform_url="https://trace.invalid")
+    conv = Conversation(student_id=actor.sub, scene="free_chat")
+    db.add(conv)
+    await db.flush()
+    row = AgentRun(conversation_id=conv.id, subject_id=actor.sub, tool="my_progress",
+                   trace_id="trace-test", created_at=datetime.now(timezone.utc)-timedelta(minutes=6))
+    db.add(row)
+    await db.flush()
+    logs = []
+
+    def ingest(request):
+        import json
+        logs.append(json.loads(request.content)["logs"][0])
+        if len(logs) == 1:
+            return httpx.Response(502, json={"retry_after": 60})
+        if len(logs) == 2:
+            return httpx.Response(201, json={"ok": True, "count": 0})
+        if len(logs) == 3:
+            return httpx.Response(200, json={})
+        return httpx.Response(201, json={"ok": True, "count": 1})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(ingest)) as trace:
+        assert await deliver_one(db, trace, settings)
+        await db.refresh(row)
+        assert row.status == "timed_out" and row.delivery == "pending"
+        assert row.retry_at >= datetime.now(timezone.utc) + timedelta(seconds=55)
+        for _ in range(2):
+            row.retry_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            await db.flush()
+            assert await deliver_one(db, trace, settings)
+            await db.refresh(row)
+            assert row.delivery == "pending"
+        assert not await deliver_one(db, trace, settings)
+        row.retry_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        await db.flush()
+        assert await deliver_one(db, trace, settings)
+        await db.refresh(row)
+        assert row.delivery == "accepted" and row.attempts == 4
+        assert not await deliver_one(db, trace, settings)
+    assert {event["meta"]["eventId"] for event in logs} == {row.id}
+    assert actor.sub not in str(logs)
+    url = "admin/tutor/runs?trace_id=trace-test"
+    assert (await client.get(url)).status_code == 403
+    actor.role, actor.sub = "admin", admin
+    assert (await client.get(url)).json()["data"][0]["delivery"] == "accepted"

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 import structlog
@@ -16,6 +17,7 @@ from infrastructure.persistence.models import (
     Chapter,
     KnowledgePoint,
     KpEmbedding,
+    StudentProfile,
     Textbook,
 )
 from infrastructure.persistence.models.base import generate_uuid7
@@ -255,6 +257,29 @@ class ContentService:
             }
             for row in rows
         ]
+
+    async def student_directory(self, student_id: str, query: str) -> list[dict] | None:
+        """Restrict the pilot to an explicit grade and completed catalog entries."""
+        grade = await self.db.scalar(select(StudentProfile.grade).where(StudentProfile.user_id == student_id))
+        if not re.fullmatch(r"grade_([1-9]|1[0-2])", grade or ""):
+            return None
+        level = int(grade.split("_")[1])
+        ranges = [f"grade_{a}-grade_{b}" for a in range(1, level+1) for b in range(level, 13)]
+        stmt = (
+            select(KnowledgePoint.id, KnowledgePoint.title, Chapter.title, Textbook.title)
+            .select_from(KnowledgePoint)
+            .join(Chapter, Chapter.id == KnowledgePoint.chapter_id)
+            .join(Textbook, Textbook.id == Chapter.textbook_id)
+            .where(
+                Textbook.deleted_at.is_(None), Textbook.parse_status == "completed",
+                Textbook.grade_range.in_([grade, *ranges]),
+                KnowledgePoint.title.icontains(query, autoescape=True),
+            )
+            .order_by(Textbook.id, Chapter.sort_order, KnowledgePoint.id)
+            .limit(5)
+        )
+        return [{"id": str(k), "title": title, "chapter": chapter, "book": book}
+                for k, title, chapter, book in await self.db.execute(stmt)]
 
     async def search_knowledge_points_by_query(self, body) -> list[dict]:
         """文本模糊搜索知识点（MVP fallback，后续升级为向量搜索）"""

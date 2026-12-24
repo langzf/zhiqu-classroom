@@ -1,0 +1,16 @@
+# AI 助教只读运行时
+
+这是 P1 的受限试点，不是通用工具执行器。配置和验收见[服务端手册](../README.md)与[设计](../../docs/architecture/agent-runtime.md)。
+
+- 入口：[agent_pilot.py](../application/services/agent_pilot.py) 在学生身份、开关和名单均通过后匹配意图。普通聊天沿用原链路，不额外调用模型。
+- [progress.py](progress.py)：只允许一次预定的无参工具调用与一次续答，两次模型调用各限 26 秒，本地读取限 3 秒。模型只看到合成指令和汇总数字，学生 ID、查询词和教材名称留在服务端。最终展示由本地数据生成；不通过准入时跳过模型。时间范围统计暂不支持。
+- [catalog.py](catalog.py)：按本人年级检索已解析、未删除教材的知识点目录，不提供教材正文或原文件。目录访问规则在 [ContentService.student_directory](../application/services/content_service.py)。
+- [agent_delivery.py](../application/services/agent_delivery.py)：终态投递带稳定事件 ID，数据库锁只用于领取任务；远程失败不应阻塞正常聊天。当前只投递试点终态，不能代替所有业务日志。
+- 回归测试：[双协议与工具校验](../tests/test_tool_turn.py)、[身份隔离、跨入口查询和投递恢复](../tests/test_agent_access.py)、[流式中断与事务](../tests/test_model_protocol.py)。
+- 专项测试：[投递租约及回执](../tests/test_agent_delivery.py)、[语音语种与响应契约](../tests/test_voice_language.py)。临时测试用户应有 3 条自主任务，2 条已完成，另建他人和已删除任务验证隔离。
+
+## 联调记录
+
+使用本地临时数据库、模拟身份、内存音频存储和预设通过的准入状态，模型请求经 NAS 转发至真实 New API，TTS、Whisper 和 Trace 使用真实接口。合成中文“我的自主学习任务完成了多少？”返回“你的自主学习任务共 3 条，已完成 2 条。”，运行结果 verified、两轮调用、预生成音频可下载，重传同一请求回放原消息，Trace 按 eventId 查到对应记录。单次请求约 41.8 秒，含 SSH 转发，不能作为线上性能基准。
+
+发布前需在目标环境完成真实配置的三项工具验证。再用白名单测试账号在微信真机录音，确认存储、播放、自动播放、同键重试和跨页面操作，并核验 H5 流式结果。测试时分别记录首字、回复完成、音频可播耗时。客户端切离、容器重启和并发压力测试不能由以上合成样例替代。

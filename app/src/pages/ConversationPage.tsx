@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { getConversation, listMessages, sendMessageStream } from '@/api/tutor';
 import { getVoiceSetting, synthesizeSpeech, transcribeAudio } from '@/api/voice';
-import { reportTraceLog } from '@/api/trace';
+import { createTraceContext, reportTraceLog } from '@/api/trace';
 import type { Conversation, Message } from '@zhiqu/shared';
 import './ConversationPage.css';
 
@@ -21,6 +21,7 @@ export function Component() {
   const [transcribing, setTranscribing] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const pendingSend = useRef<{ id: string; text: string; key: string } | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const audioUrlRef = useRef<string | null>(null);
@@ -139,6 +140,10 @@ export function Component() {
   async function handleSend() {
     if (!id || !input.trim() || sending) return;
     const text = input.trim();
+    if (pendingSend.current?.id !== id || pendingSend.current.text !== text) {
+      pendingSend.current = { id, text, key: createTraceContext().traceId };
+    }
+    const requestKey = pendingSend.current.key;
     setInput('');
     setSending(true);
     setStreamingText('');
@@ -160,6 +165,7 @@ export function Component() {
         setStreamingText((prev) => prev + chunk);
       },
       (fullText) => {
+        pendingSend.current = null;
         const aiMsg: Message = {
           id: `ai-${Date.now()}`,
           conversation_id: id,
@@ -181,6 +187,7 @@ export function Component() {
         setStreamingText('');
         setSending(false);
       },
+      requestKey,
     );
   }
 

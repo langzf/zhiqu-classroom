@@ -94,8 +94,12 @@ def _learning_core_svc(db: DbSession) -> LearningCoreService:
 def _prompt_svc(db: DbSession) -> PromptService:
     return PromptService(db=db)
 
-def _tutor_svc(db: DbSession) -> TutorService:
-    return TutorService(db=db)
+def _tutor_svc(db: DbSession, user: CurrentUser) -> TutorService:
+    return TutorService(db=db, student_id=user.sub)
+
+
+def _admin_tutor_svc(db: DbSession, user: AdminUser) -> TutorService:
+    return TutorService(db=db, student_id=None)
 
 def _user_svc(db: DbSession) -> UserService:
     return UserService(db=db)
@@ -110,5 +114,6 @@ LearningSvc = Annotated[LearningService, Depends(_learning_svc)]
 LearningCoreSvc = Annotated[LearningCoreService, Depends(_learning_core_svc)]
 PromptSvc = Annotated[PromptService, Depends(_prompt_svc)]
 TutorSvc = Annotated[TutorService, Depends(_tutor_svc)]
+AdminTutorSvc = Annotated[TutorService, Depends(_admin_tutor_svc)]
 UserSvc = Annotated[UserService, Depends(_user_svc)]
 VoiceSvc = Annotated[VoiceService, Depends(_voice_svc)]

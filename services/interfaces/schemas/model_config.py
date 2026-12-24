@@ -141,6 +141,8 @@ class SceneModelBindingDetail(SceneModelBindingOut):
 class ResolvedModel(ChatOptions):
     """场景解析后的完整模型配置，供业务代码直接使用"""
     scene_key: str
+    config_id: UUID | None = None
+    config_revision: str | None = None
     provider_type: str
     model_name: str
     api_key: str = Field(exclude=True)  # 不序列化到响应

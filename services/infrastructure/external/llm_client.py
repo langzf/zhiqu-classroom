@@ -47,6 +47,7 @@ class ModelCallError(Exception):
         "parameters": "模型请求参数不受支持，请检查模型配置",
         "interrupted": "模型输出中断或未完成",
         "empty": "模型没有返回可用文本",
+        "tool_result": "模型未正确返回工具提供的校验值",
         "upstream": "模型服务异常，请查看调用日志",
     }
 
@@ -190,6 +191,15 @@ class LLMClient:
 
     async def close(self):
         await self._client.close()
+
+    async def tool_turn(self, items: list[dict], functions: list[dict]):
+        from infrastructure.external.tool_turn import tool_turn
+
+        return await tool_turn(
+            self._chat_client, model=self.default_model,
+            responses=self.api_protocol == "responses", stream=self.stream_enabled,
+            items=items, functions=functions,
+        )
 
     async def chat(
         self, user_content: str, *, system_prompt=None, history=None, model=None,

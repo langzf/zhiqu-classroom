@@ -10,12 +10,12 @@ from fastapi import APIRouter, Query
 from shared.response import ok, paged
 from interfaces.schemas.learning import (
     TaskOut, TaskDetail,
-    ProgressStart, ProgressSubmit, ProgressOut,
-    LearningTaskOut, LearningTaskCreate, LearningTaskUpdate,
+    ProgressSubmit, ProgressOut,
+    LearningTaskOut, LearningTaskUpdate,
     MasteryRecordOut,
     StudySessionCreate, StudySessionOut,
 )
-from interfaces.api.deps import CurrentUser, StudentUser, LearningSvc, LearningCoreSvc
+from interfaces.api.deps import CurrentUser, LearningSvc, LearningCoreSvc
 
 router = APIRouter(prefix="/api/v1/app/learning", tags=["app-learning"])
 
@@ -40,7 +40,7 @@ async def my_tasks(
 
 @router.get("/tasks/{task_id}", summary="任务详情")
 async def get_task(task_id: UUID, user: CurrentUser, svc: LearningSvc):
-    task = await svc.get_task(task_id)
+    task = await svc.get_student_task(task_id, user.sub)
     return ok(TaskDetail.model_validate(task).model_dump())
 
 
@@ -83,7 +83,8 @@ async def submit_learning_task(
 ):
     result = await svc.submit_task(
         task_id,
-        score=body.score or 0,
+        student_id=user.sub,
+        score=body.score,
         answer_snapshot=body.answer_snapshot,
     )
     return ok(LearningTaskOut.model_validate(result).model_dump())

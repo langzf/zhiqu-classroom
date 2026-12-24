@@ -8,6 +8,8 @@
 
     <view wx:for="{{messages}}" wx:key="id" id="msg-{{index}}" class="message {{item.role === 'user' ? 'user' : 'assistant'}}">
       <view wx:if="{{item.role !== 'user'}}" class="avatar ai-avatar">AI</view>
+      <button wx:if="{{item.failed}}" class="retry-voice" data-id="{{item.id}}" bindtap="retryVoice"
+              disabled="{{sending || recording}}" aria-label="重新发送这条语音">重试</button>
       <view class="bubble {{item.metadata && item.metadata.message_type === 'voice' ? 'voice-bubble' : ''}}">
         <view wx:if="{{item.role === 'assistant'}}" class="assistant-tools">
           <text class="assistant-name">AI 助教</text>

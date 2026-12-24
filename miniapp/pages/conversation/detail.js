@@ -6,9 +6,22 @@ const {
   sendVoiceMessage
 } = require('../../utils/request');
 const { requireAuth } = require('../../utils/auth');
-const { reportTraceLog } = require('../../utils/trace');
+const { createTraceContext, reportTraceLog } = require('../../utils/trace');
 
 const recorder = wx.getRecorderManager();
+let recordingPage = null;
+recorder.onStop((res) => {
+  const page = recordingPage;
+  recordingPage = null;
+  if (page) page.onRecordStop(res);
+});
+recorder.onError(() => {
+  const page = recordingPage;
+  recordingPage = null;
+  if (!page) return;
+  page.setData({ recording: false });
+  wx.showToast({ title: '录音失败', icon: 'none' });
+});
 let audioContext = null;
 
 Page({
@@ -28,16 +41,16 @@ Page({
   onLoad(options) {
     if (!requireAuth()) return;
     this.setData({ id: options.id || '' });
-    recorder.onStop(this.onRecordStop.bind(this));
-    recorder.onError(() => {
-      this.setData({ recording: false });
-      wx.showToast({ title: '录音失败', icon: 'none' });
-    });
     this.loadData();
     this.loadVoiceSetting();
   },
 
   onUnload() {
+    this.closed = true;
+    if (recordingPage === this) {
+      recordingPage = null;
+      recorder.stop();
+    }
     if (audioContext) {
       audioContext.destroy();
       audioContext = null;
@@ -88,6 +101,8 @@ Page({
     wx.authorize({
       scope: 'scope.record',
       success: () => {
+        if (this.closed || recordingPage || this.data.sending) return;
+        recordingPage = this;
         recorder.start({
           duration: 60000,
           sampleRate: 16000,
@@ -106,7 +121,7 @@ Page({
     if (!res.tempFilePath || this.data.sending) return;
 
     const localVoice = {
-      id: `local-voice-${Date.now()}`,
+      id: `local-voice-${createTraceContext().traceId}`,
       role: 'user',
       content: '语音消息',
       metadata: {
@@ -115,25 +130,39 @@ Page({
       },
       created_at: new Date().toISOString()
     };
+    this.setData({ messages: this.data.messages.concat(localVoice) }, this.scrollToBottom);
+    await this.submitVoice(localVoice);
+  },
+
+  retryVoice(event) {
+    if (this.data.sending || this.data.recording) return;
+    const message = this.data.messages.find((item) => item.id === event.currentTarget.dataset.id);
+    if (message && message.failed && message.metadata.audio.local) {
+      return this.submitVoice(message);
+    }
+  },
+
+  async submitVoice(localVoice) {
     this.setData({
       sending: true,
-      messages: this.data.messages.concat(localVoice)
-    }, this.scrollToBottom);
-
+      messages: this.data.messages.map((item) => item.id === localVoice.id ? { ...item, failed: false } : item)
+    });
     try {
-      const result = await sendVoiceMessage(this.data.id, res.tempFilePath);
+      const result = await sendVoiceMessage(this.data.id, localVoice.metadata.audio.url, localVoice.id);
+      if (this.closed) return;
       const nextMessages = this.data.messages
-        .filter((item) => item.id !== localVoice.id)
+        .filter((item) => ![localVoice.id, result.user_message.id, result.assistant_message.id].includes(item.id))
         .concat(result.user_message, result.assistant_message);
       this.setData({ messages: nextMessages }, this.scrollToBottom);
       this.maybeAutoPlay(result.assistant_message);
     } catch (err) {
+      if (this.closed) return;
       wx.showToast({ title: err.message || '语音发送失败', icon: 'none' });
       this.setData({
-        messages: this.data.messages.filter((item) => item.id !== localVoice.id)
+        messages: this.data.messages.map((item) => item.id === localVoice.id ? { ...item, failed: true } : item)
       }, this.scrollToBottom);
     } finally {
-      this.setData({ sending: false });
+      if (!this.closed) this.setData({ sending: false });
     }
   },
 
@@ -155,7 +184,11 @@ Page({
     }, this.scrollToBottom);
 
     try {
-      const result = await sendMessage(this.data.id, text);
+      if (!this.pendingSend || this.pendingSend.text !== text || this.pendingSend.id !== this.data.id) {
+        this.pendingSend = { id: this.data.id, text, key: createTraceContext().traceId };
+      }
+      const result = await sendMessage(this.data.id, text, this.pendingSend.key);
+      this.pendingSend = null;
       const nextMessages = this.data.messages
         .filter((item) => item.id !== userMessage.id)
         .concat(result.user_message, result.assistant_message);

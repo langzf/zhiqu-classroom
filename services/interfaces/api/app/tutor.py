@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
+from contextlib import asynccontextmanager
 from pathlib import PurePath
-from uuid import UUID
-from typing import Optional
+from uuid import UUID, uuid4
+from typing import Annotated, Optional
 
 import structlog
-from fastapi import APIRouter, File, Query, UploadFile
+from fastapi import APIRouter, File, Header, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
+from application.services.tutor_requests import claim_send
 from infrastructure.external.minio_client import download_file, upload_file
 from infrastructure.persistence.models import Message
 from shared.response import ok, paged
@@ -23,6 +26,28 @@ from interfaces.api.deps import CurrentUser, TutorSvc, VoiceSvc
 
 router = APIRouter(prefix="/api/v1/app/tutor", tags=["app-tutor"])
 log = structlog.get_logger(__name__)
+RequestKey = Annotated[str | None, Header(alias="Idempotency-Key", pattern=r"^[a-zA-Z0-9_-]{8,96}$")]
+
+
+async def _claim(svc, conv_id, key, kind, content):
+    await svc.require_active(str(conv_id))
+    if not key:
+        return None, None
+    return await claim_send(svc.db, str(conv_id), svc.student_id, key, kind, content)
+
+
+@asynccontextmanager
+async def _guard(db, claim):
+    try:
+        yield
+    except BaseException:
+        if claim:
+            await claim.release(db)
+        raise
+
+
+def _pair(question, answer):
+    return ok({"user_message": _message_out(question), "assistant_message": _message_out(answer)})
 
 
 def _message_out(message: Message) -> dict:
@@ -173,30 +198,40 @@ async def delete_conversation(conv_id: UUID, user: CurrentUser, svc: TutorSvc):
 async def send_message(
     conv_id: UUID, body: MessageSend,
     user: CurrentUser, svc: TutorSvc,
+    request_key: RequestKey = None,
 ):
-    stream = svc.send_and_reply_stream(
-        conversation_id=str(conv_id), content=body.content, role="student",
-    )
-    return StreamingResponse(stream, media_type="text/event-stream")
+    claim, pair = await _claim(svc, conv_id, request_key, "text", body.content.encode())
+    if pair:
+        payload = json.dumps({"content": pair[1].content}, ensure_ascii=False)
+        return Response(f"data: {payload}\n\ndata: [DONE]\n\n", media_type="text/event-stream")
+
+    async def stream():
+        async with _guard(svc.db, claim):
+            async for part in svc.send_and_reply_stream(str(conv_id), body.content, role="student", claim=claim):
+                yield part
+
+    return StreamingResponse(stream(), media_type="text/event-stream")
 
 
 @router.post("/conversations/{conv_id}/messages/sync", summary="发送文本消息并可预生成语音")
 async def send_message_sync(
     conv_id: UUID, body: MessageSend,
     user: CurrentUser, svc: TutorSvc, voice_svc: VoiceSvc,
+    request_key: RequestKey = None,
 ):
-    user_msg, assistant_msg = await svc.send_and_reply(
-        conversation_id=str(conv_id),
-        content=body.content,
-        role="student",
-        user_metadata={"message_type": "text"},
-        response_language=None,
-    )
-    await _cache_assistant_tts(assistant_msg, user.sub, voice_svc)
-    return ok({
-        "user_message": _message_out(user_msg),
-        "assistant_message": _message_out(assistant_msg),
-    })
+    claim, pair = await _claim(svc, conv_id, request_key, "text", body.content.encode())
+    if pair:
+        return _pair(*pair)
+    async with _guard(svc.db, claim):
+        question, answer = await svc.send_and_reply(
+            conversation_id=str(conv_id), content=body.content, role="student",
+            user_metadata={"message_type": "text"},
+        )
+        await _cache_assistant_tts(answer, user.sub, voice_svc)
+        if claim:
+            await claim.complete(svc.db, question, answer)
+            await svc.db.commit()
+        return _pair(question, answer)
 
 
 @router.post("/conversations/{conv_id}/voice-messages", summary="发送语音消息")
@@ -206,11 +241,26 @@ async def send_voice_message(
     svc: TutorSvc,
     voice_svc: VoiceSvc,
     file: UploadFile = File(...),
+    request_key: RequestKey = None,
 ):
+    await svc.require_active(str(conv_id))
     audio = await file.read()
     if not audio:
         raise ValidationError("empty audio file")
 
+    claim, pair = (await claim_send(svc.db, str(conv_id), user.sub, request_key, "voice", audio)
+                   if request_key else (None, None))
+    if pair:
+        return _pair(*pair)
+    async with _guard(svc.db, claim):
+        question, answer = await _send_voice(conv_id, user, svc, voice_svc, file, audio)
+        if claim:
+            await claim.complete(svc.db, question, answer)
+            await svc.db.commit()
+        return _pair(question, answer)
+
+
+async def _send_voice(conv_id, user, svc, voice_svc, file, audio):
     content_type = file.content_type or "audio/mpeg"
     filename = file.filename or "recording.mp3"
     report_trace_event(
@@ -228,7 +278,7 @@ async def send_voice_message(
     )
     object_name = (
         f"tutor/conversations/{conv_id}/voice-input/"
-        f"{PurePath(filename).stem}-{len(audio)}"
+        f"{uuid4().hex}"
         f"{_audio_extension(filename, content_type)}"
     )
     try:
@@ -312,14 +362,13 @@ async def send_voice_message(
         user_metadata=user_metadata,
         response_language="zh-CN",
     )
-    user_metadata["audio"]["url"] = _audio_url(str(user_msg.id))
-    user_msg.metadata_ = user_metadata
+    user_msg.metadata_ = {
+        **user_metadata,
+        "audio": {**user_metadata["audio"], "url": _audio_url(str(user_msg.id))},
+    }
     await _cache_assistant_tts(assistant_msg, user.sub, voice_svc)
 
-    return ok({
-        "user_message": _message_out(user_msg),
-        "assistant_message": _message_out(assistant_msg),
-    })
+    return user_msg, assistant_msg
 
 
 @router.get("/messages/{message_id}/audio", summary="下载消息音频")

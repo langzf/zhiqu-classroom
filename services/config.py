@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     app_name: str = "zhiqu-classroom"
     app_version: str = "0.1.0"
     debug: bool = False
+    agent_progress_enabled: bool = False
+    agent_progress_allowlist: str = ""  # Comma-separated pilot account IDs.
+    agent_gateway_version: str = "unversioned"  # Rotate when the upstream channel changes.
 
     # ── Database ──
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/zhiqu"

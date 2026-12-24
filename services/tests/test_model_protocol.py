@@ -126,14 +126,32 @@ async def test_stream_failure_no_history(upstream, monkeypatch):
     requests, replies = upstream
     replies.append(response([{"type": "response.output_text.delta", "delta": "partial"}]))
     monkeypatch.setattr(ModelConfigService, "resolve_model", AsyncMock(return_value=config(api_protocol="responses")))
-    svc = TutorService(AsyncMock())
-    svc.get_conversation = AsyncMock(return_value=SimpleNamespace(id="abc", scene="free_chat", context={}))
+    svc = TutorService(AsyncMock(), student_id="student")
+    svc.get_conversation = AsyncMock(return_value=SimpleNamespace(id="abc", scene="free_chat", status="active", context={}))
     svc._load_history = AsyncMock(return_value=[])
     events = [e async for e in svc.send_and_reply_stream("abc", "test", admin=True)]
     assert "partial" in events[0] and "error" in events[1] and "[DONE]" in events[2]
     assert len(requests) == 1
     svc.db.add_all.assert_not_called()
     svc.db.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_pilot_stream_commit_failure_does_not_publish_answer(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(ModelConfigService, "resolve_model", AsyncMock(return_value=config(api_protocol="responses")))
+    db = AsyncMock()
+    db.add_all = Mock()
+    db.commit.side_effect = RuntimeError("database unavailable")
+    svc = TutorService(db, student_id="student")
+    svc.require_active = AsyncMock(return_value=SimpleNamespace(id="abc", message_count=0))
+    svc._load_history = AsyncMock(return_value=[])
+    svc._pilot_reply = AsyncMock(return_value="uncommitted answer")
+    events = [e async for e in svc.send_and_reply_stream("abc", "question")]
+    assert len(events) == 2 and "会话保存失败" in events[0] and "[DONE]" in events[1]
+    assert "uncommitted answer" not in str(events)
+    db.rollback.assert_awaited_once()
 
 
 @pytest.mark.asyncio

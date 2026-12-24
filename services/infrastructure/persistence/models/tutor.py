@@ -31,6 +31,23 @@ from infrastructure.persistence.models.base import Base, SoftDeleteMixin, Timest
 # ── 会话 ──────────────────────────────────────────────
 
 
+class TutorRequest(Base):
+    """Only message references and a content digest; a retry never trusts client message IDs."""
+
+    __tablename__ = "tutor_requests"
+
+    conversation_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    student_id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True)
+    request_key: Mapped[str] = mapped_column(String(96), primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64))
+    owner: Mapped[str] = mapped_column(UUID(as_uuid=False))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    question_id: Mapped[Optional[str]] = mapped_column(UUID(as_uuid=False))
+    answer_id: Mapped[Optional[str]] = mapped_column(UUID(as_uuid=False))
+
+
 class Conversation(Base, TimestampMixin, SoftDeleteMixin):
     """AI 辅导会话"""
 

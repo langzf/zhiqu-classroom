@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from time import monotonic
 from typing import Optional
 from uuid import UUID
@@ -9,6 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query
 
 from application.services.model_config_service import ModelConfigService
+from application.services.tool_probe import ProbeCase, probe_model, record_check, tool_readiness
 from infrastructure.external.llm_client import LLMClient, ModelCallError
 from shared.exceptions import BusinessError
 from interfaces.api.deps import AdminUser, AppSettings, DbSession
@@ -186,6 +188,25 @@ async def test_config(config_id: UUID, db: DbSession, settings: AppSettings, _us
         await client.close()
     return ok({"model": config.model_name, "api_protocol": config.api_protocol,
                "duration_ms": round((monotonic() - started) * 1000)})
+
+
+@router.post("/configs/{config_id}/test-tools", summary="验证已保存模型的工具调用往返")
+async def test_tools(config_id: UUID, db: DbSession, settings: AppSettings, _user: AdminUser,
+                     case: ProbeCase = "single"):
+    config = await _svc(db, settings).resolve_for_test(config_id)
+    await db.commit()  # Release the read transaction before calling the gateway.
+    started = datetime.now(timezone.utc)
+    result = await probe_model(config, case)
+    await record_check(db, config, result, started)
+    state = await tool_readiness(db, config)
+    await db.commit()
+    return ok({**result, **state})
+
+
+@router.get("/configs/{config_id}/test-tools", summary="查看当前配置的工具验证结果")
+async def tool_status(config_id: UUID, db: DbSession, settings: AppSettings, _user: AdminUser):
+    config = await _svc(db, settings).resolve_for_test(config_id)
+    return ok(await tool_readiness(db, config))
 
 
 @router.put("/configs/{config_id}", summary="更新模型配置")

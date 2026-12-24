@@ -1,11 +1,14 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Table, Button, Space, Modal, Form, Input, InputNumber, Switch, Select, Tag, message, Popconfirm, Tooltip } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, ReloadOutlined, ApiOutlined } from '@ant-design/icons';
+import { Table, Button, Space, Modal, Form, Input, InputNumber, Switch, Select, Tag, message, Popconfirm, Tooltip, Dropdown } from 'antd';
+import { PlusOutlined, EditOutlined, DeleteOutlined, ReloadOutlined, ApiOutlined, ExperimentOutlined } from '@ant-design/icons';
 import { isAxiosError } from 'axios';
 import type { ColumnsType } from 'antd/es/table';
 import {
   listModelConfigs,
   testModelConfig,
+  testModelTools,
+  getToolReadiness,
+  type ToolProbeCase,
   createModelConfig,
   updateModelConfig,
   deleteModelConfig,
@@ -13,6 +16,10 @@ import {
   type ModelConfig,
   type ModelProvider,
 } from '@/api/model-config';
+
+const probeLabels: Record<ToolProbeCase, string> = {
+  single: '单工具往返', parallel: '双调用逆序回填', error: '工具错误回填',
+};
 
 const protocols = [
   { value: 'chat_completions', label: 'Chat Completions' },
@@ -155,6 +162,44 @@ export default function ModelConfigList() {
     }
   };
 
+  const showToolStatus = async (record: ModelConfig) => {
+    try {
+      const { ready, checks } = await getToolReadiness(record.id);
+      Modal.info({
+        title: record.model_name + (ready ? ' · 工具验证通过' : ' · 工具验证未就绪'),
+        width: 540,
+        content: <Space direction="vertical">
+          {(Object.keys(probeLabels) as ToolProbeCase[]).map((key) => {
+            const item = checks[key];
+            const status = !item ? '未验证' : item.valid ? '通过' : item.passed ? '已过期' : '失败';
+            return <div key={key}>
+              <Tag color={item?.valid ? 'success' : 'default'}>{status}</Tag>
+              {probeLabels[key]} {item && new Date(item.checked_at).toLocaleString()}
+              {item?.reason && <div>{item.reason}</div>}
+            </div>;
+          })}
+        </Space>,
+      });
+    } catch {
+      message.error('无法读取工具验证记录');
+    }
+  };
+
+  const handleProbe = async (record: ModelConfig, scenario: ToolProbeCase) => {
+    setTesting('probe:' + record.id);
+    try {
+      const result = await testModelTools(record.id, scenario);
+      const label = [result.model, result.api_protocol, result.stream ? '流式' : '非流式'].join(' / ');
+      const detail = `${label}，耗时 ${result.duration_ms} ms`;
+      if (result.passed) message.success('工具验证通过：' + detail, 6);
+      else message.error(`${detail}：${result.reason || '校验失败'}`, 8);
+    } catch (error) {
+      message.error((isAxiosError(error) && error.response?.data?.message) || '工具验证请求失败', 8);
+    } finally {
+      setTesting(undefined);
+    }
+  };
+
   const handleDelete = async (id: string) => {
     try {
       await deleteModelConfig(id);
@@ -225,7 +270,7 @@ export default function ModelConfigList() {
     },
     {
       title: '操作',
-      width: 192,
+      width: 222,
       fixed: 'right',
       render: (_, record) => (
         <Space size="small">
@@ -234,6 +279,19 @@ export default function ModelConfigList() {
               disabled={!!testing} loading={testing === record.id}
               onClick={() => handleTest(record)} />
           </Tooltip>
+          <Dropdown trigger={['click']} disabled={!!testing} menu={{
+            items: [
+              { key: 'status', label: '查看验证状态' },
+              { type: 'divider' },
+              ...Object.entries(probeLabels).map(([key, label]) => ({ key, label })),
+            ],
+            onClick: ({ key }) => key === 'status'
+              ? showToolStatus(record) : handleProbe(record, key as ToolProbeCase),
+          }}>
+            <Button aria-label="验证工具调用" size="small" icon={<ExperimentOutlined />}
+              title="验证工具调用，每次最多请求模型两次，可能产生费用"
+              disabled={!!testing} loading={testing === 'probe:' + record.id} />
+          </Dropdown>
           <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(record)}>编辑</Button>
           <Popconfirm title="确认删除此模型配置？" onConfirm={() => handleDelete(record.id)} okText="删除" cancelText="取消">
             <Button type="link" size="small" danger icon={<DeleteOutlined />}>删除</Button>

@@ -20,3 +20,4 @@ export { ERROR_CODES } from './constants/errors';
 // ── Utils ──
 export { formatDate, formatDuration, formatNumber } from './utils/format';
 export { isValidPhone, isValidCode } from './utils/validate';
+export { TutorStream } from './utils/tutor-stream';

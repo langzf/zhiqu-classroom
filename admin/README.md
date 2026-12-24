@@ -9,3 +9,7 @@
 
 New API 的 Codex 渠道示例：模型名称 `gpt-6.3-astra`，协议 Responses API，开启上游流式输出。
 保存后点击操作列的插头图标测试。测试发送一条真实短对话，可能计费，使用模型默认参数，不含场景覆盖。再到「场景绑定」检查 `tutor_chat` 并进行实际对话。
+
+工具验证独立于文本测试。点击实验图标「验证工具调用」，依次执行「单工具往返」「双调用逆序回填」「工具错误回填」，再点「查看验证状态」。每项最多两轮真实模型请求，可能计费；只使用虚构数据。当前配置三个场景在 7 天内全部通过才准入，勾选 function_calling 不能代替验证。
+
+对应接口：`GET /api/v1/admin/model-config/configs/{id}/test-tools` 查询，POST 同一路径加 `?case=single`、`parallel` 或 `error` 验证。学生试点开关及运行查询见[后端 README](../services/README.md)。管理端与 H5 共用 [TutorStream](../packages/shared/src/utils/tutor-stream.ts)。

@@ -1,5 +1,6 @@
 import client, { unwrap, unwrapPaged, type PagedResult } from './client';
 import { useAuthStore } from '@/stores/authStore';
+import { TutorStream } from '@zhiqu/shared';
 
 // ── Types matching backend schemas ──
 
@@ -97,34 +98,19 @@ export async function sendMessageStream(
     if (contentType.includes('text/event-stream') && response.body) {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
-      let fullText = '';
-
-      let pending = '';
-      let completed = false;
-      while (!completed) {
-        const { done, value } = await reader.read();
-        if (done) throw new Error('模型响应中断');
-        pending += decoder.decode(value, { stream: true });
-        const lines = pending.split('\n');
-        pending = lines.pop() || '';
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          const data = line.slice(6).trimEnd();
-          if (data === '[DONE]') {
-            completed = true;
-            break;
-          }
-          const parsed = JSON.parse(data);
-          if (parsed.error) {
-            await reader.cancel();
-            throw new Error(parsed.error);
-          }
-          const text = parsed?.choices?.[0]?.delta?.content || parsed.content || parsed.text || '';
-          fullText += text;
-          onChunk(text);
+      const stream = new TutorStream();
+      try {
+        while (!stream.done) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          stream.push(decoder.decode(value, { stream: true }), onChunk);
         }
+        const fullText = stream.finish();
+        onDone?.(fullText);
+      } finally {
+        await reader.cancel().catch(() => undefined);
+        reader.releaseLock();
       }
-      onDone?.(fullText);
     } else {
       // Non-streaming JSON response
       const json = await response.json();

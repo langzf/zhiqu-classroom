@@ -1,6 +1,8 @@
 import type { Conversation, Message, SendMessageResponse, FeedbackRequest } from '@zhiqu/shared';
 import type { ApiResponse, PaginatedData } from '@zhiqu/shared';
-import { client, unwrap, unwrapPaged, unwrapList } from './client';
+import { TutorStream } from '@zhiqu/shared';
+import { applyTraceHeaders, createTraceContext } from './trace';
+import { client, unwrap, unwrapPaged } from './client';
 
 /** 获取对话列表 */
 export function listConversations(params: { scene?: string; page?: number; page_size?: number } = {}) {
@@ -34,6 +36,7 @@ export async function sendMessageStream(
   onChunk: (text: string) => void,
   onDone?: (fullText: string) => void,
   onError?: (err: Error) => void,
+  requestKey?: string,
 ): Promise<void> {
   const baseURL = client.defaults.baseURL || '/api/v1';
 
@@ -48,12 +51,13 @@ export async function sendMessageStream(
   } catch { /* ignore */ }
 
   try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (requestKey) headers['Idempotency-Key'] = requestKey;
+    applyTraceHeaders(headers, createTraceContext());
     const response = await fetch(`${baseURL}/app/tutor/conversations/${convId}/messages`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
+      headers,
       body: JSON.stringify({ content }),
     });
 
@@ -66,30 +70,19 @@ export async function sendMessageStream(
     if (contentType.includes('text/event-stream') && response.body) {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
-      let fullText = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split('\n');
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const data = line.slice(6);
-            if (data === '[DONE]') continue;
-            try {
-              const parsed = JSON.parse(data);
-              const text = parsed?.choices?.[0]?.delta?.content || parsed?.content || parsed?.text || data;
-              fullText += text;
-              onChunk(text);
-            } catch {
-              fullText += data;
-              onChunk(data);
-            }
-          }
+      const stream = new TutorStream();
+      try {
+        while (!stream.done) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          stream.push(decoder.decode(value, { stream: true }), onChunk);
         }
+        const fullText = stream.finish();
+        onDone?.(fullText);
+      } finally {
+        await reader.cancel().catch(() => undefined);
+        reader.releaseLock();
       }
-      onDone?.(fullText);
     } else {
       // fallback: JSON 非流式
       const json = await response.json();

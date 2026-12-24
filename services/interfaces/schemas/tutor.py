@@ -10,9 +10,10 @@ from datetime import datetime
 from uuid import UUID
 from typing import Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from interfaces.schemas.base import OrmBase
+from shared.tutor_context import TutorContext
 
 
 # ── Conversation ──────────────────────────────────────
@@ -26,10 +27,14 @@ class ConversationCreate(BaseModel):
         description="场景: free_chat|homework_help|concept_explain|review_guide|error_analysis",
     )
     title: Optional[str] = Field(None, max_length=200)
-    context: Optional[dict] = Field(
-        None,
-        description="上下文: task_id, chapter_id, knowledge_point_ids, difficulty, student_grade",
-    )
+    context: Optional[dict] = None
+
+    @field_validator("context")
+    @classmethod
+    def validate_context(cls, value):
+        if value is None:
+            return None
+        return TutorContext.model_validate(value).model_dump(mode="json", exclude_none=True)
 
 
 class ConversationUpdate(BaseModel):
@@ -53,6 +58,11 @@ class ConversationOut(OrmBase):
     created_at: datetime
     updated_at: datetime
 
+    @field_validator("context")
+    @classmethod
+    def filter_context(cls, value):
+        return TutorContext.from_stored(value) if value is not None else None
+
 
 # ── Message ───────────────────────────────────────────
 
@@ -70,8 +80,8 @@ class MessageOut(OrmBase):
     conversation_id: UUID
     role: str
     content: str
-    token_count: Optional[int]
-    model_name: Optional[str]
+    token_count: Optional[int] = None
+    model_name: Optional[str] = None
     metadata: Optional[dict] = None
     created_at: datetime
 

@@ -24,7 +24,9 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from pgvector.sqlalchemy import Vector
 
-from infrastructure.persistence.models.base import Base, TimestampMixin, SoftDeleteMixin, generate_uuid7
+from uuid6 import uuid7
+
+from infrastructure.persistence.models.base import Base, TimestampMixin, SoftDeleteMixin
 
 
 # ── textbooks ─────────────────────────────────────────
@@ -39,7 +41,7 @@ class Textbook(Base, TimestampMixin, SoftDeleteMixin):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=generate_uuid7
+        UUID(as_uuid=True), primary_key=True, default=uuid7
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     subject: Mapped[str] = mapped_column(
@@ -78,7 +80,7 @@ class Chapter(Base, TimestampMixin):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=generate_uuid7
+        UUID(as_uuid=True), primary_key=True, default=uuid7
     )
     textbook_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -115,7 +117,7 @@ class KnowledgePoint(Base, TimestampMixin):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=generate_uuid7
+        UUID(as_uuid=True), primary_key=True, default=uuid7
     )
     chapter_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -151,7 +153,7 @@ class KpEmbedding(Base, TimestampMixin):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=generate_uuid7
+        UUID(as_uuid=True), primary_key=True, default=uuid7
     )
     knowledge_point_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -184,7 +186,7 @@ class GeneratedResource(Base, TimestampMixin):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=generate_uuid7
+        UUID(as_uuid=True), primary_key=True, default=uuid7
     )
     knowledge_point_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -220,7 +222,7 @@ class PromptTemplate(Base, TimestampMixin, SoftDeleteMixin):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=generate_uuid7
+        UUID(as_uuid=True), primary_key=True, default=uuid7
     )
     resource_type: Mapped[str] = mapped_column(
         String(30), nullable=False, comment="对应 resource_type"

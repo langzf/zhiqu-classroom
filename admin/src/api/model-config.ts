@@ -106,6 +106,28 @@ export function testModelConfig(config: ModelConfig) {
   );
 }
 
+export type ToolProbeCase = 'single' | 'parallel' | 'error';
+
+export interface ToolReadiness {
+  ready: boolean;
+  checks: Partial<Record<ToolProbeCase, {
+    valid: boolean; passed: boolean; checked_at: string; duration_ms: number; reason?: string;
+  }>>;
+}
+
+export function getToolReadiness(id: string) {
+  return unwrap<ToolReadiness>(client.get(`/admin/model-config/configs/${id}/test-tools`));
+}
+
+export function testModelTools(id: string, scenario: ToolProbeCase) {
+  return unwrap<ToolReadiness & { passed: boolean; reason?: string; duration_ms: number; model: string;
+    api_protocol: string; stream: boolean }>(
+    client.post(`/admin/model-config/configs/${id}/test-tools`, {}, {
+      params: { case: scenario }, timeout: 90000,
+    }),
+  );
+}
+
 export function createModelConfig(data: Partial<ChatOptions> & {
   provider_id: string;
   model_name: string;

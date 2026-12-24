@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import structlog
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -109,11 +109,31 @@ class LearningService:
         self, student_id: str, status: str | None = None,
         page: int = 1, page_size: int = 20
     ):
-        """学生端查询自己的任务列表（适配路由调用）"""
-        return await self.list_tasks(
-            status=status, subject=None,
-            created_by=student_id, page=page, page_size=page_size,
+        stmt = self._visible_tasks(student_id)
+        if status:
+            stmt = stmt.where(Task.status == status)
+        total = await self.db.scalar(select(func.count()).select_from(stmt.subquery()))
+        rows = await self.db.scalars(
+            stmt.order_by(Task.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
         )
+        return list(rows), total
+
+    @staticmethod
+    def _visible_tasks(student_id: str):
+        # No assignment table yet. A published task alone is not proof of enrollment.
+        enrolled = select(TaskProgress.id).where(
+            TaskProgress.task_id == Task.id, TaskProgress.student_id == student_id,
+        ).exists()
+        return select(Task).where(
+            Task.deleted_at.is_(None),
+            or_(Task.created_by == student_id, (Task.status == "published") & enrolled),
+        )
+
+    async def get_student_task(self, task_id: str, student_id: str) -> Task:
+        task = await self.db.scalar(self._visible_tasks(student_id).where(Task.id == task_id))
+        if not task:
+            raise NotFoundError("task", str(task_id))
+        return task
 
     async def update_task(self, task_id: str, data=None, **kwargs) -> Task:
         """更新任务
@@ -242,7 +262,7 @@ class LearningService:
 
     async def start_progress(self, task_id: str, student_id: str) -> TaskProgress:
         """开始任务进度 — 创建或返回 in_progress 进度记录"""
-        task = await self.get_task(task_id)
+        await self.get_student_task(task_id, student_id)
 
         # 检查是否已有进度记录
         stmt = select(TaskProgress).where(
@@ -270,12 +290,11 @@ class LearningService:
     async def submit_progress(
         self, task_id: str, student_id: str, data=None
     ) -> TaskProgress:
-        """学生提交进度
-
-        路由调用: submit_progress(task_id, student_id=..., data=body)
-          body: ProgressSubmit(answers=[], time_spent=0)
-        """
-        # 查找或创建进度记录
+        task = await self.get_student_task(task_id, student_id)
+        results = data.item_results if data else []
+        item_ids = {str(item.id) for item in task.items}
+        if any(row.item_id not in item_ids for row in results):
+            raise NotFoundError("task_item")
         stmt = select(TaskProgress).where(
             TaskProgress.task_id == task_id,
             TaskProgress.student_id == student_id,
@@ -284,23 +303,12 @@ class LearningService:
         if not progress:
             raise NotFoundError("task_progress", task_id)
 
-        answers = []
-        time_spent = 0
-        if data is not None:
-            answers = getattr(data, "answers", []) or []
-            time_spent = getattr(data, "time_spent", 0) or 0
-
-        # 计算总分
-        total_score = 0
-        if answers:
-            total_score = sum(a.get("score", 0) for a in answers if isinstance(a, dict))
-
         progress.status = "completed"
-        progress.score = total_score
         progress.completed_at = func.now()
+        # Never promote a client-supplied score to an assessed grade.
         progress.item_progress = {
-            "answers": answers,
-            "time_spent": time_spent,
+            "source": "self_reported",
+            "answers": [row.model_dump(mode="json") for row in results],
         }
 
         await self.db.flush()
@@ -310,7 +318,7 @@ class LearningService:
             "progress_submitted",
             task_id=task_id,
             student_id=student_id,
-            score=total_score,
+            score=progress.score,
         )
         return progress
 

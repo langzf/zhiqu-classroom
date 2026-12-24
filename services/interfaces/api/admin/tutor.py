@@ -4,6 +4,10 @@ from typing import AsyncGenerator
 from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
 
+from sqlalchemy import select
+
+from application.services.agent_delivery import agent_lifespan
+from infrastructure.persistence.models.agent import AgentRun
 from shared.response import ok, paged
 from interfaces.schemas.tutor import (
     ConversationCreate,
@@ -13,9 +17,23 @@ from interfaces.schemas.tutor import (
     MessageSend,
     FeedbackCreate,
 )
-from interfaces.api.deps import AdminUser, TutorSvc
+from interfaces.api.deps import AdminUser, AdminTutorSvc as TutorSvc, DbSession
 
-router = APIRouter(prefix="/api/v1/admin/tutor", tags=["admin-tutor"])
+router = APIRouter(prefix="/api/v1/admin/tutor", tags=["admin-tutor"], lifespan=agent_lifespan)
+
+
+@router.get("/runs", summary="查询只读试点的执行和日志投递状态")
+async def list_runs(db: DbSession, user: AdminUser, trace_id: str | None = None,
+                    limit: int = Query(20, ge=1, le=100)):
+    stmt = select(
+        AgentRun.id, AgentRun.trace_id, AgentRun.tool, AgentRun.status, AgentRun.outcome,
+        AgentRun.turns, AgentRun.duration_ms, AgentRun.created_at, AgentRun.finished_at,
+        AgentRun.delivery, AgentRun.attempts, AgentRun.retry_at,
+    )
+    if trace_id:
+        stmt = stmt.where(AgentRun.trace_id == trace_id)
+    rows = await db.execute(stmt.order_by(AgentRun.created_at.desc()).limit(limit))
+    return ok([dict(row) for row in rows.mappings()])
 
 
 @router.post("/conversations", summary="创建会话")
@@ -100,6 +118,8 @@ async def send_message(
     逐 chunk 解析 data: {"content": "..."} 事件，
     收到 data: [DONE] 后结束。
     """
+
+    await svc.require_active(conv_id)
 
     async def event_generator() -> AsyncGenerator[str, None]:
         async for chunk in svc.send_and_reply_stream(conv_id, data.content, admin=True):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Optional
 from urllib.parse import urlparse
 from uuid import UUID
@@ -9,14 +10,48 @@ import re
 
 import httpx
 import structlog
+from opencc import OpenCC
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from infrastructure.persistence.models.voice import UserVoiceSetting, VoiceProfile
 from shared.exceptions import BusinessError, NotFoundError, ValidationError
-from shared.logging import report_trace_event
+from shared.logging import report_trace_event, span_id_var, trace_id_var
 
 log = structlog.get_logger(__name__)
+
+
+@lru_cache(maxsize=1)
+def _simplifier() -> OpenCC:
+    return OpenCC("t2s")
+
+
+def _transcript(value) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Expected text")
+    text = value.strip()
+    return _simplifier().convert(text) if _has_chinese(text) else text
+
+
+def _read_transcript(response: httpx.Response) -> str:
+    media_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    if media_type == "text/plain":
+        return _transcript(response.text)
+    if media_type == "application/json":
+        body = response.json()
+        if isinstance(body, dict):
+            for source in (body, body.get("data")):
+                if isinstance(source, dict):
+                    for key in ("text", "transcript", "result"):
+                        if key in source:
+                            return _transcript(source[key])
+    raise ValueError("Missing transcript")
+
+
+def _trace_headers():
+    return {key: value for key, value in (
+        ("x-trace-id", trace_id_var.get()), ("x-parent-span-id", span_id_var.get()),
+    ) if value}
 
 
 def _with_default_path(base_url: str, default_path: str) -> str:
@@ -178,6 +213,8 @@ class VoiceService:
             raise ValidationError("empty audio file")
         files = {"file": (filename or "recording.wav", audio, content_type or "audio/wav")}
         data = {
+            # The NAS whisper-server otherwise defaults to English, even for Chinese audio.
+            "language": "auto",
             "temperature": "0.0",
             "response_format": "json",
         }
@@ -197,7 +234,7 @@ class VoiceService:
         )
         async with httpx.AsyncClient(timeout=90) as client:
             try:
-                resp = await client.post(url, data=data, files=files)
+                resp = await client.post(url, data=data, files=files, headers=_trace_headers())
                 resp.raise_for_status()
             except httpx.HTTPStatusError as exc:
                 log.error(
@@ -249,6 +286,16 @@ class VoiceService:
                 )
                 raise BusinessError("voice transcription service unavailable", status_code=502) from exc
 
+        try:
+            transcript = _read_transcript(resp)
+        except ValueError as exc:
+            report_trace_event(
+                level="error", message="voice_stt_invalid_response",
+                path=urlparse(url).path, method="POST", status_code=502,
+                meta={"exceptionType": type(exc).__name__, "upstreamStatus": resp.status_code,
+                      "contentType": resp.headers.get("content-type", "")},
+            )
+            raise BusinessError("语音识别返回格式异常", status_code=502) from exc
         report_trace_event(
             level="info",
             message="voice_stt_request_success",
@@ -261,18 +308,7 @@ class VoiceService:
                 "contentType": resp.headers.get("content-type", ""),
             },
         )
-        content_type = resp.headers.get("content-type", "")
-        if "application/json" in content_type:
-            data = resp.json()
-            for key in ("text", "transcript", "result"):
-                if isinstance(data, dict) and data.get(key):
-                    return str(data[key])
-            if isinstance(data, dict) and isinstance(data.get("data"), dict):
-                for key in ("text", "transcript", "result"):
-                    if data["data"].get(key):
-                        return str(data["data"][key])
-            return str(data)
-        return resp.text.strip()
+        return transcript
 
     async def synthesize(self, *, text: str, profile_id: UUID | str | None = None) -> tuple[bytes, str]:
         profile = await self._resolve_profile(profile_id)
@@ -334,7 +370,7 @@ class VoiceService:
         )
         async with httpx.AsyncClient(timeout=90) as client:
             try:
-                resp = await client.post(url, json=payload)
+                resp = await client.post(url, json=payload, headers=_trace_headers())
                 resp.raise_for_status()
             except httpx.HTTPStatusError as exc:
                 log.error(
@@ -429,7 +465,7 @@ class VoiceService:
         url = _with_default_path(self.settings.openvoice_service_url, "/")
         async with httpx.AsyncClient(timeout=120) as client:
             try:
-                resp = await client.post(url, data=data, files=files)
+                resp = await client.post(url, data=data, files=files, headers=_trace_headers())
                 resp.raise_for_status()
             except httpx.HTTPStatusError as exc:
                 report_trace_event(

@@ -47,23 +47,26 @@ class LearningCoreService:
             raise ValidationError(f"Invalid task_type: {task_type}")
 
         task = LearningTask(
-            student_id=student_id,
-            knowledge_point_id=knowledge_point_id,
+            student_id=str(student_id),
+            title={"exercise": "知识点练习", "reading": "阅读", "review": "复习"}[task_type],
+            knowledge_point_ids=[str(knowledge_point_id)],
             task_type=task_type,
-            source_resource_id=source_resource_id,
-            due_date=due_date,
+            config={"source_resource_id": str(source_resource_id)} if source_resource_id else {},
+            deadline=due_date,
         )
         self.db.add(task)
         await self.db.flush()
         await self.db.refresh(task)
         return task
 
-    async def get_task(self, task_id: str) -> LearningTask:
+    async def get_task(self, task_id: str, *, student_id: str | None = None) -> LearningTask:
         stmt = select(LearningTask).where(
             LearningTask.id == task_id,
             LearningTask.deleted_at.is_(None),
         )
-        result = await self.db.execute(stmt)
+        if student_id is not None:
+            stmt = stmt.where(LearningTask.student_id == student_id)
+        result = await self.db.execute(stmt.with_for_update())
         task = result.scalar_one_or_none()
         if not task:
             raise NotFoundError("学习任务不存在")
@@ -71,16 +74,15 @@ class LearningCoreService:
 
     async def list_tasks(
         self,
-        student_id: str,
+        student_id: str | None,
         status: Optional[str] = None,
         task_type: Optional[str] = None,
         page: int = 1,
         page_size: int = 20,
     ) -> tuple[list[LearningTask], int]:
-        base = select(LearningTask).where(
-            LearningTask.student_id == student_id,
-            LearningTask.deleted_at.is_(None),
-        )
+        base = select(LearningTask).where(LearningTask.deleted_at.is_(None))
+        if student_id is not None:
+            base = base.where(LearningTask.student_id == student_id)
         if status:
             base = base.where(LearningTask.status == status)
         if task_type:
@@ -108,42 +110,36 @@ class LearningCoreService:
             if task.status == "completed":
                 raise ValidationError("已完成任务不可修改状态")
 
-        for k, v in kwargs.items():
-            if hasattr(task, k):
-                setattr(task, k, v)
-
-        # 自动设置完成时间
-        if new_status == "completed" and not task.completed_at:
-            task.completed_at = datetime.now(timezone.utc)
-
+            task.status = new_status
+        if new_status == "completed":
+            kwargs["completed_at"] = datetime.now(timezone.utc).isoformat()
+        if "score" in kwargs:
+            kwargs["score_source"] = "admin"
+        task.config = {**(task.config or {}), **{
+            k: v for k, v in kwargs.items()
+            if k in {"completed_at", "score", "score_source", "answer_snapshot"}
+        }}
         await self.db.flush()
         await self.db.refresh(task)
         return task
 
     async def submit_task(
-        self,
-        task_id: str,
-        score: int,
+        self, task_id: str, *, student_id: str, score: int | None,
         answer_snapshot: Optional[dict] = None,
     ) -> LearningTask:
-        """学生提交任务答案"""
-        task = await self.get_task(task_id)
-        if task.status == "completed":
-            raise ValidationError("任务已完成")
-
+        task = await self.get_task(task_id, student_id=student_id)
+        if task.status not in ("pending", "in_progress"):
+            raise ValidationError("当前任务不可提交")
         task.status = "completed"
-        task.score = max(0, min(100, score))
-        task.answer_snapshot = answer_snapshot
-        task.completed_at = datetime.now(timezone.utc)
+        task.config = {
+            **(task.config or {}),
+            "score": score,
+            "score_source": "self_reported",
+            "answer_snapshot": answer_snapshot,
+            "completed_at": datetime.now(timezone.utc).isoformat(),
+        }
         await self.db.flush()
         await self.db.refresh(task)
-
-        # 更新掌握度
-        await self._update_mastery(
-            student_id=task.student_id,
-            knowledge_point_id=task.knowledge_point_id,
-            score=task.score,
-        )
 
         return task
 
@@ -195,14 +191,14 @@ class LearningCoreService:
                 record.mastery_level * 0.7 + new_level * 0.3, 4
             )
             record.attempt_count += 1
-            record.last_attempt_at = datetime.now(timezone.utc)
+            record.last_practiced_at = datetime.now(timezone.utc)
         else:
             record = MasteryRecord(
                 student_id=student_id,
                 knowledge_point_id=knowledge_point_id,
                 mastery_level=round(new_level, 4),
                 attempt_count=1,
-                last_attempt_at=datetime.now(timezone.utc),
+                last_practiced_at=datetime.now(timezone.utc),
             )
             self.db.add(record)
 
@@ -220,8 +216,9 @@ class LearningCoreService:
     ) -> StudySession:
         session = StudySession(
             student_id=student_id,
-            knowledge_point_id=knowledge_point_id,
-            session_type=session_type,
+            summary={"knowledge_point_id": str(knowledge_point_id) if knowledge_point_id else None},
+            activity_type=session_type,
+            duration_seconds=0,
         )
         self.db.add(session)
         await self.db.flush()
@@ -243,7 +240,7 @@ class LearningCoreService:
         if duration_seconds is not None:
             session.duration_seconds = duration_seconds
         if events is not None:
-            session.events = events
+            session.summary = {**(session.summary or {}), "events": events}
 
         await self.db.flush()
         await self.db.refresh(session)
@@ -271,38 +268,18 @@ class LearningCoreService:
 
     # ── 统计 ──────────────────────────────────────────
 
-    async def get_student_progress(self, student_id: str) -> dict:
-        """获取学生学习进度概览"""
-        # 任务统计
-        task_base = select(LearningTask).where(
-            LearningTask.student_id == student_id,
-            LearningTask.deleted_at.is_(None),
+    async def personal_task_counts(self, student_id: str) -> tuple[int, int]:
+        stmt = select(
+            func.count(),
+            func.count().filter(LearningTask.status == "completed"),
+        ).select_from(LearningTask).where(
+            LearningTask.student_id == student_id, LearningTask.deleted_at.is_(None),
         )
+        total, completed = (await self.db.execute(stmt)).one()
+        return total, completed
 
-        total_tasks = (
-            await self.db.execute(
-                select(func.count()).select_from(task_base.subquery())
-            )
-        ).scalar() or 0
-
-        completed_tasks = (
-            await self.db.execute(
-                select(func.count()).select_from(
-                    task_base.where(LearningTask.status == "completed").subquery()
-                )
-            )
-        ).scalar() or 0
-
-        avg_score = (
-            await self.db.execute(
-                select(func.avg(LearningTask.score)).where(
-                    LearningTask.student_id == student_id,
-                    LearningTask.status == "completed",
-                    LearningTask.deleted_at.is_(None),
-                )
-            )
-        ).scalar()
-
+    async def get_student_progress(self, student_id: str) -> dict:
+        total_tasks, completed_tasks = await self.personal_task_counts(student_id)
         # 掌握度统计
         mastery_count = (
             await self.db.execute(
@@ -324,7 +301,7 @@ class LearningCoreService:
             "total_tasks": total_tasks,
             "completed_tasks": completed_tasks,
             "completion_rate": round(completed_tasks / total_tasks, 4) if total_tasks else 0,
-            "avg_score": round(float(avg_score), 1) if avg_score else None,
+            "avg_score": None,  # No validated scoring source yet.
             "knowledge_points_touched": mastery_count,
-            "avg_mastery": round(float(avg_mastery), 4) if avg_mastery else None,
+            "avg_mastery": round(float(avg_mastery), 4) if avg_mastery is not None else None,
         }
