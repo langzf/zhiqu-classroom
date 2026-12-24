@@ -37,7 +37,7 @@ import { formatDate, isValidPhone } from '@zhiqu/shared/utils';
 
 ## 开发
 
-H5 与管理端共用 [TutorStream](src/utils/tutor-stream.ts)，按知趣课堂的单行 JSON SSE 协议处理跨包数据、错误和结束标识。仓库根目录用 Node 24 执行 `node --test packages/shared/tests/tutor-stream.test.mjs`。
+H5 与管理端共用 [TutorStream](src/utils/tutor-stream.ts)，按知趣课堂的单行 JSON SSE 协议处理跨包数据、错误和结束标识。聊天页面从 `@zhiqu/shared/tutor-reply` 单独导入 [TutorReply](src/tutor-reply.tsx)，等待首字时显示思考状态，流式及历史回复共用 Markdown 渲染；用户原文不解析。仓库根目录用 Node 24 执行 `node --test packages/shared/tests/tutor-stream.test.mjs app/tests/tutor-reply.test.mjs`。
 
 ```bash
 # 修改后会被 pnpm workspace 自动链接，无需手动构建

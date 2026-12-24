@@ -13,6 +13,7 @@ import {
 } from '@/api/tutor';
 import { listVoiceProfiles, synthesizeSpeech, transcribeAudio } from '@/api/voice';
 import type { VoiceProfile } from '@zhiqu/shared';
+import { TutorReply } from '@zhiqu/shared/tutor-reply';
 
 const { Text, Paragraph } = Typography;
 
@@ -66,7 +67,7 @@ export default function ChatPage() {
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages, streamingText]);
+  }, [messages, streamingText, sending]);
 
   useEffect(() => {
     return () => {
@@ -227,15 +228,11 @@ export default function ChatPage() {
               系统
             </Tag>
           )}
-          <Paragraph
-            style={{
-              margin: 0,
-              color: isUser ? '#fff' : '#333',
-              whiteSpace: 'pre-wrap',
-            }}
-          >
-            {msg.content}
-          </Paragraph>
+          {isUser || isSystem ? (
+            <Paragraph style={{ margin: 0, color: 'inherit', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+              {msg.content}
+            </Paragraph>
+          ) : <TutorReply text={msg.content} />}
           <Space size={8} style={{ width: '100%', justifyContent: 'space-between', marginTop: 4 }}>
             {!isUser && !isSystem ? (
               <Button
@@ -306,12 +303,12 @@ export default function ChatPage() {
           background: '#fafafa',
         }}
       >
-        {messages.length === 0 && !streamingText ? (
+        {messages.length === 0 && !sending ? (
           <Empty description="暂无消息，发送第一条消息开始对话" style={{ marginTop: 60 }} />
         ) : (
           <>
             {messages.map(renderMessage)}
-            {streamingText && (
+            {sending && (
               <div style={{ display: 'flex', justifyContent: 'flex-start', marginBottom: 16 }}>
                 <div
                   style={{
@@ -323,17 +320,8 @@ export default function ChatPage() {
                     boxShadow: '0 1px 3px rgba(0,0,0,0.06)',
                   }}
                 >
-                  <Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap' }}>
-                    {streamingText}
-                    <span className="typing-cursor">|</span>
-                  </Paragraph>
+                  <TutorReply text={streamingText} streaming />
                 </div>
-              </div>
-            )}
-            {sending && !streamingText && (
-              <div style={{ display: 'flex', justifyContent: 'flex-start', marginBottom: 16 }}>
-                <Spin size="small" />
-                <Text type="secondary" style={{ marginLeft: 8 }}>思考中...</Text>
               </div>
             )}
           </>

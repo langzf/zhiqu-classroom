@@ -4,6 +4,7 @@ import { getConversation, listMessages, sendMessageStream } from '@/api/tutor';
 import { getVoiceSetting, synthesizeSpeech, transcribeAudio } from '@/api/voice';
 import { createTraceContext, reportTraceLog } from '@/api/trace';
 import type { Conversation, Message } from '@zhiqu/shared';
+import { TutorReply } from '@zhiqu/shared/tutor-reply';
 import './ConversationPage.css';
 
 export function Component() {
@@ -63,7 +64,7 @@ export function Component() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, streamingText]);
+  }, [messages, streamingText, sending]);
 
   useEffect(() => {
     return () => {
@@ -223,13 +224,15 @@ export function Component() {
                 </button>
               )}
             </div>
-            <div className="msg-content">{msg.content}</div>
+            {msg.role === 'assistant' ? <TutorReply text={msg.content} /> : (
+              <div className="msg-content">{msg.content}</div>
+            )}
           </div>
         ))}
-        {streamingText && (
+        {sending && (
           <div className="msg-bubble assistant streaming">
             <div className="msg-role">AI</div>
-            <div className="msg-content">{streamingText}<span className="cursor-blink">|</span></div>
+            <TutorReply text={streamingText} streaming />
           </div>
         )}
         <div ref={bottomRef} />

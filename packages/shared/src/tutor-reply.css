@@ -1,0 +1,115 @@
+.tutor-thinking,
+.tutor-thinking span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tutor-thinking {
+  min-height: 24px;
+  color: #526079;
+  font-size: 14px;
+}
+
+.tutor-thinking span { gap: 4px; }
+
+.tutor-thinking i {
+  width: 5px;
+  height: 5px;
+  background: #4263da;
+  border-radius: 50%;
+  animation: tutor-wait 1.2s ease-in-out infinite;
+}
+
+.tutor-thinking i:nth-child(2) { animation-delay: 150ms; }
+.tutor-thinking i:nth-child(3) { animation-delay: 300ms; }
+
+@keyframes tutor-wait {
+  0%, 65%, 100% { opacity: .4; transform: translateY(0); }
+  32% { opacity: 1; transform: translateY(-3px); }
+}
+
+.tutor-markdown {
+  min-width: 0;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.tutor-markdown :is(p, ul, ol, blockquote, pre, .tutor-table) { margin: .7em 0; }
+.tutor-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.2em 0 .45em;
+  font-size: 1.06em;
+  font-weight: 650;
+  line-height: 1.5;
+}
+
+.tutor-markdown h1 { font-size: 1.3em; }
+.tutor-markdown h2 { font-size: 1.2em; }
+.tutor-markdown ul { list-style: disc; }
+.tutor-markdown ol { list-style: decimal; }
+.tutor-markdown :is(ul, ol) { padding-inline-start: 1.6em; }
+.tutor-markdown li + li { margin-top: .28em; }
+.tutor-markdown li > :is(ul, ol) { margin: .25em 0; }
+.tutor-markdown li::marker { color: #4865b2; }
+.tutor-markdown blockquote {
+  padding: .4em .85em;
+  border-left: 3px solid #9ab4f1;
+  color: #415274;
+  background: #f4f7fc;
+}
+
+.tutor-markdown :is(blockquote, li) > :first-child,
+.tutor-markdown > :first-child { margin-top: 0; }
+.tutor-markdown :is(blockquote, li) > :last-child,
+.tutor-markdown > :last-child { margin-bottom: 0; }
+
+.tutor-markdown a { color: #2855bb; text-decoration: underline; }
+.tutor-markdown hr { border: 0; border-top: 1px solid #dfe4ed; margin: 1em 0; }
+.tutor-markdown code {
+  font: .92em/1.65 Consolas, monospace;
+  padding: .12em .32em;
+  border-radius: 4px;
+  background: #eef2f6;
+}
+
+.tutor-markdown pre, .tutor-table {
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: 6px;
+}
+
+.tutor-markdown pre {
+  background: #202632;
+  color: #f5f7fc;
+  padding: 12px;
+  white-space: pre;
+}
+
+.tutor-markdown pre code { background: none; padding: 0; }
+.tutor-table table { width: 100%; border-collapse: collapse; }
+.tutor-table :is(th, td) {
+  border: 1px solid #dfe4ed;
+  padding: .45em .75em;
+  min-width: 6em;
+  overflow-wrap: normal;
+}
+
+.tutor-table th { background: #f2f5fa; font-weight: 600; }
+
+.tutor-markdown[aria-busy="true"]::after {
+  content: "";
+  display: block;
+  margin-top: 6px;
+  height: 3px;
+  width: 20px;
+  border-radius: 2px;
+  background: #4263da;
+  animation: tutor-pulse 1s ease-in-out infinite alternate;
+}
+
+@keyframes tutor-pulse { to { opacity: .25; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .tutor-thinking i, .tutor-markdown[aria-busy="true"]::after { animation: none; }
+}
