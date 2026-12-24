@@ -23,5 +23,31 @@
     </view>
   </view>
 
+  <view wx:if="{{memory}}" class="section">
+    <view class="section-title">学习记忆</view>
+    <view class="card">
+      <view class="setting-row">
+        <text>同学科对话使用偏好</text>
+        <switch checked="{{memory.enabled}}" disabled="{{memoryBusy}}" bindchange="toggleMemory" />
+      </view>
+      <picker wx:if="{{memory.enabled || memory.items.length}}" range="{{subjects}}" range-key="label"
+              value="{{subjectIndex}}" disabled="{{memoryBusy}}" bindchange="selectMemorySubject">
+        <view class="setting-row"><text>学科</text><text class="memory-choice">{{memorySubject.name}}</text></view>
+      </picker>
+      <view class="setting-row" wx:for="{{memoryRows}}" wx:key="key">
+        <view>{{item.label}}<view wx:if="{{item.item}}" class="muted">{{item.expiry}} 到期</view></view>
+        <picker class="memory-option" range="{{item.names}}" value="{{item.selected}}" data-index="{{index}}"
+                disabled="{{memoryBusy || !memory.enabled}}" bindchange="selectPreference">
+          <view class="memory-choice">{{item.valueLabel}}</view>
+        </picker>
+        <button wx:if="{{item.item}}" class="forget" disabled="{{memoryBusy}}"
+                data-id="{{item.item.id}}" bindtap="forgetMemory">忘记</button>
+      </view>
+      <view class="setting-row">
+        <text class="muted">已保存 {{memory.items.length}} 条</text>
+        <button wx:if="{{memory.items.length}}" class="forget" disabled="{{memoryBusy}}" bindtap="forgetMemory">清空全部</button>
+      </view>
+    </view>
+  </view>
   <button class="logout-btn" bindtap="logout">退出登录</button>
 </view>

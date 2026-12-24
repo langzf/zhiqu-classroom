@@ -27,7 +27,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 ## 对话协议
 
-升级依赖并备份数据库后运行 `alembic upgrade head`（版本 `e3bf43c49a57`），再启动新后端并发布前端。不要先发布依赖幂等回放的客户端。
+升级依赖并备份数据库后运行 `alembic upgrade head`（版本 `f42a9bcde104`），再启动新后端并发布前端。不要先发布依赖幂等回放的客户端。
 旧配置默认 `chat_completions`、上游流式开启、超时 60 秒、最大重试 2 次。
 回退应用保留新增表。降级到 `d2c3b571e830` 会删除工具验证和运行记录，仅用于可丢弃的测试库。
 
@@ -47,6 +47,16 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 5. 停用前先清空名单并保持开关开启，重启后确认没有 running、pending，排查 dead；再关闭开关重启。紧急停用直接关开关，待投递记录保留但暂停处理。
 
 本地回归：在 services 下用 Python 3.11+ 安装 requirements.txt，设置 DATABASE_URL 与 ZQ_TEST_DATABASE_URL 指向同一个**临时** PostgreSQL + pgvector 库，执行 `alembic upgrade head` 和 `python -m pytest -q tests`。不设置后者会跳过数据库集成测试。外部模型、存储、语音和 Trace 使用模拟响应。
+
+## 学习记忆试点
+
+1. 迁移新增 `memory_settings`、`student_memories`，不导入历史问答。仅测试环境设置 `AGENT_MEMORY_ENABLED=true`、`AGENT_MEMORY_ALLOWLIST=学生用户UUID,另一个学生用户UUID` 后重启服务。默认关闭，空名单不放行，与只读工具开关独立。
+2. 测试学生在 H5 或小程序「我的 → 学习记忆」确认开启，设置数学讲解方式。换端使用同一已绑定账号，新建数学对话检查偏好；换英语、自由问答、其他账号或管理端应不带入。旧会话无学科时不推断。
+3. 更正后再次问答，关闭后验证不再召回、不能新增但仍能删除。清空不影响聊天记录。偏好按确认时间保留 90 天、目标 30 天，到期即不读，后台每小时清理。停用试点可关闭服务开关并重启；不会清空已有记录，需清空时先让本人执行。
+
+[学生接口](interfaces/api/app/memory.py) 前缀 `/api/v1/app/tutor/memory`：GET 读取本人设置、选项与条目；GET `/subjects` 只返回可选学科。PATCH/PUT `/settings` 设置开关，POST 新增，PATCH/PUT `/{id}` 更正，DELETE `/{id}` 或 DELETE 根路径删除。写请求携带最新 `epoch`（删除放在查询参数），更正另传 `version`；409 后重新获取并由本人确认，不能自动覆盖。
+
+[召回服务](application/services/student_memory.py) 只把固定选项作为用户上下文，每次模型请求重新查询，超时 150 ms 或出错跳过。Trace 事件 `tutor_memory_recall` 仅带数量和耗时；`tutor_memory_skipped`、`tutor_memory_storage_failed`、`tutor_memory_cleanup_failed` 仅带异常类型。测试使用独立迁移后的 PostgreSQL，设置 `ZQ_TEST_DATABASE_URL` 后运行 `pytest -q tests/test_agent_access.py tests/test_model_protocol.py`。
 
 ## 重试与语音
 

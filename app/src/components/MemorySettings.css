@@ -1,0 +1,30 @@
+.memory-settings { margin-bottom: var(--spacing-lg); }
+.memory-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 48px;
+  font-size: var(--font-sm);
+}
+.memory-row strong { font-size: 16px; }
+.memory-row + .memory-row { border-top: 1px solid var(--color-border-light); }
+.memory-row > :nth-child(2), .memory-row select { margin-left: auto; }
+.memory-row select { min-width: 108px; }
+.memory-row input { width: 20px; height: 20px; accent-color: var(--color-primary); }
+.memory-settings p, .memory-row small {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  display: block;
+}
+.memory-row button { color: #b92335; background: none; min-height: 40px; border: 0; }
+.memory-row select, .new-chat-subject {
+  color: var(--color-text-primary);
+  background: white;
+  border: 1px solid var(--color-border);
+  padding: 6px;
+  min-height: 36px;
+  font-size: 14px;
+  border-radius: 6px;
+}

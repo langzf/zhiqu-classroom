@@ -35,6 +35,18 @@
   border-bottom: 0;
 }
 
+.memory-option { margin-left: auto; }
+.memory-choice { padding: 20rpx 0; color: #245ac5; }
+.forget {
+  margin: 0 0 0 18rpx;
+  padding: 0 4rpx;
+  background: transparent;
+  color: #b92335;
+  line-height: 80rpx;
+  font-size: 26rpx;
+}
+.forget::after { border: none; }
+
 .logout-btn {
   height: 88rpx;
   border-radius: 16rpx;

@@ -5,6 +5,8 @@
   margin-bottom: 20rpx;
 }
 
+.subject-choice { color: #245ac5; padding: 16rpx; font-size: 28rpx; }
+
 .new-btn {
   height: 68rpx;
   min-width: 140rpx;

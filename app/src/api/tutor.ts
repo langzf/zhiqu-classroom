@@ -10,7 +10,7 @@ export function listConversations(params: { scene?: string; page?: number; page_
 }
 
 /** 创建对话 */
-export function createConversation(data: { title?: string; scene?: string }) {
+export function createConversation(data: { title?: string; scene?: string; context?: { subject: string } }) {
   return client.post<ApiResponse<Conversation>>('/app/tutor/conversations', data).then(unwrap);
 }
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAuthStore } from '@/stores/authStore';
+import { MemorySettings } from '@/components/MemorySettings';
 import { useNavigate } from 'react-router-dom';
 import { getVoiceSetting, listVoiceProfiles, updateVoiceSetting } from '@/api/voice';
 import type { VoiceProfile, VoiceSetting } from '@zhiqu/shared';
@@ -77,6 +78,7 @@ export function Component() {
         </div>
       </div>
 
+      <MemorySettings />
       <div className="card" style={{ marginBottom: 'var(--spacing-lg)' }}>
         <div style={{ fontWeight: 600, marginBottom: 'var(--spacing-md)' }}>语音设置</div>
         <label style={{ display: 'block', fontSize: 'var(--font-sm)', color: 'var(--color-text-secondary)', marginBottom: 6 }}>

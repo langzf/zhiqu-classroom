@@ -1,14 +1,18 @@
 """Only validated hints can enter the tutor prompt, including from legacy rows."""
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+
+Subject = Literal["math", "chinese", "english", "physics", "chemistry", "biology", "history", "geography", "politics"]
 
 
 class TutorContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     task_id: UUID | None = None
+    subject: Subject | None = None
     chapter_id: UUID | None = None
     knowledge_point_ids: list[UUID] | None = Field(None, max_length=20)
     difficulty: int | None = Field(None, ge=1, le=5, strict=True)

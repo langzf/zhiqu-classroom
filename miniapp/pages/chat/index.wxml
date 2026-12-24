@@ -1,6 +1,10 @@
 <view class="page">
   <view class="top-row">
     <view class="section-title">会话</view>
+    <picker wx:if="{{subjects.length}}" range="{{subjects}}" range-key="label" value="{{selectedSubject}}"
+            disabled="{{creating}}" bindchange="selectSubject">
+      <view class="subject-choice">{{subjects[selectedSubject].label}} ▾</view>
+    </picker>
     <button class="new-btn" loading="{{creating}}" bindtap="createConversation">新对话</button>
   </view>
 

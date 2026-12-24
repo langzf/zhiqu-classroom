@@ -73,9 +73,18 @@ def _needs_chinese_retry(text: str) -> bool:
 class TutorService:
     """AI Tutor 核心服务"""
 
-    def __init__(self, db: AsyncSession, *, student_id: str | None) -> None:
+    def __init__(self, db: AsyncSession, *, student_id: str | None, student_memory: bool = False) -> None:
         self.db = db
         self.student_id = student_id  # None only for the admin dependency
+        self.student_memory = student_memory
+
+    def _memory_reader(self, conv):
+        from application.services.student_memory import available, recall
+
+        if not self.student_memory or not available(self.student_id):
+            return None
+        subject = TutorContext.from_stored(conv.context).get("subject")
+        return (lambda: recall(self.student_id, subject)) if subject else None
 
     # ── 会话 CRUD ─────────────────────────────────────
 
@@ -326,8 +335,8 @@ class TutorService:
             response_language=response_language,
         )
 
-        # 3. 加载历史消息（最近 20 条，避免超 token 限制）
-        history = await self._load_history(conv.id, limit=20)
+        reader = self._memory_reader(conv)
+        history = await self._load_history(conv.id, extended=reader is not None)
 
         llm = LLMClient.from_config(resolved)
         try:
@@ -337,6 +346,7 @@ class TutorService:
             result = await llm.chat(
                 user_content=user_content,
                 system_prompt=system_prompt,
+                memory_reader=reader,
                 history=history,
                 temperature=resolved.temperature,
                 max_tokens=resolved.max_tokens,
@@ -357,6 +367,7 @@ class TutorService:
                 result = await llm.chat(
                     user_content=user_content,
                     system_prompt=retry_prompt,
+                    memory_reader=reader,
                     history=history,
                     temperature=0.2,
                     max_tokens=resolved.max_tokens,
@@ -448,22 +459,36 @@ class TutorService:
         )
 
     async def _load_history(
-        self, conversation_id: str, limit: int = 20
+        self, conversation_id: str, *, extended: bool = False
     ) -> list:
         """加载最近 N 条历史消息，转为 ChatMessage 列表"""
         from infrastructure.external.llm_client import ChatMessage
 
-        stmt = (
-            select(Message)
-            .where(
-                Message.conversation_id == conversation_id,
-                (Message.role != "assistant") | (Message.content != "抱歉，AI 暂时无法响应，请稍后再试。"),
+        fallback = "抱歉，AI 暂时无法响应，请稍后再试。"
+        stmt = select(Message.role, Message.content).where(Message.conversation_id == conversation_id)
+        if extended:
+            stmt = stmt.join(Conversation).where(
+                Conversation.student_id == self.student_id, Conversation.deleted_at.is_(None),
             )
-            .order_by(Message.created_at.desc(), Message.id.desc())
-            .limit(limit)
-        )
-        result = await self.db.execute(stmt)
-        messages = list(result.scalars().all())
+        else:
+            stmt = stmt.where((Message.role != "assistant") | (Message.content != fallback))
+        result = await self.db.execute(stmt.order_by(
+            Message.created_at.desc(), Message.id.desc()
+        ).limit(40 if extended else 20))
+        messages = result.all()
+        if extended:
+            # Same conversation only. Never truncate a pair or bridge a failed answer.
+            pairs = []
+            remaining = 12000
+            for answer, question in zip(messages, messages[1:]):
+                if answer.role != "assistant" or question.role != "user" or answer.content == fallback:
+                    continue
+                cost = len(question.content) + len(answer.content)
+                if cost > remaining and len(pairs) >= 4:
+                    break
+                pairs.extend((answer, question))
+                remaining -= cost
+            messages = pairs
         messages.reverse()  # 时间正序
 
         return [
@@ -514,7 +539,8 @@ class TutorService:
         from shared.logging import report_trace_event
 
         conv = await self.require_active(conversation_id)
-        history = await self._load_history(conv.id, limit=20)
+        reader = self._memory_reader(conv)
+        history = await self._load_history(conv.id, extended=reader is not None)
         llm = None
         full_content = []
         token_count = 0
@@ -529,6 +555,7 @@ class TutorService:
                 async for chunk in llm.chat_stream(
                     user_content=content,
                     system_prompt=self._build_system_prompt(conv, content),
+                    memory_reader=reader,
                     history=history,
                     temperature=resolved.temperature,
                     max_tokens=resolved.max_tokens,

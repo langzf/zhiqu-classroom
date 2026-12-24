@@ -82,7 +82,7 @@ client.interceptors.response.use(
         meta: {
           app: 'student',
           axiosCode: error.code,
-          responseData: safeJson(error.response?.data),
+          responseData: config?.url?.startsWith('/app/tutor/memory') ? undefined : safeJson(error.response?.data),
           requestUrl: config?.url,
           baseURL: config?.baseURL,
         },

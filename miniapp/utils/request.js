@@ -108,7 +108,7 @@ function request(options) {
             durationMs: elapsedMs(startedAt),
             meta: {
               requestUrl: url,
-              responseBody: responseSnippet(res.data)
+              responseBody: options.url.startsWith('/app/tutor/memory') ? undefined : responseSnippet(res.data)
             }
           });
           reject(new Error(errorMessage('请求失败', res.statusCode, res.data)));

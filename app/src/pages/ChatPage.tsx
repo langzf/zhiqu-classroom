@@ -3,14 +3,19 @@ import { useNavigate } from 'react-router-dom';
 import { listConversations, createConversation } from '@/api/tutor';
 import { Loading, Empty } from '@/components/Feedback';
 import type { Conversation } from '@zhiqu/shared';
+import { getChatSubjects } from '@/api/memory';
+import '@/components/MemorySettings.css';
 
 export function Component() {
   const navigate = useNavigate();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [subjects, setSubjects] = useState<Record<string, string>>({});
+  const [subject, setSubject] = useState('');
 
   useEffect(() => {
+    getChatSubjects().then(setSubjects).catch(() => {});
     listConversations()
       .then((res) => setConversations(res.items))
       .catch(() => {})
@@ -20,7 +25,10 @@ export function Component() {
   const handleNew = async () => {
     setCreating(true);
     try {
-      const conv = await createConversation({ scene: 'free_chat', title: '新对话' });
+      const conv = await createConversation({
+        scene: 'free_chat', title: subject ? subjects[subject] + ' · 新对话' : '新对话',
+        context: subject ? { subject } : undefined,
+      });
       navigate(`/conversation/${conv.id}`);
     } catch {
       /* ignore */
@@ -32,8 +40,15 @@ export function Component() {
 
   return (
     <div style={{ padding: 'var(--spacing-lg)' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--spacing-lg)' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--spacing-lg)', flexWrap: 'wrap', gap: 8 }}>
         <h2 style={{ fontSize: 'var(--font-xl)', fontWeight: 600 }}>AI 辅导</h2>
+        {Object.keys(subjects).length > 0 && (
+          <select className="new-chat-subject" aria-label="新对话学科" value={subject} disabled={creating}
+            onChange={event => setSubject(event.target.value)}>
+            <option value="">自由问答</option>
+            {Object.entries(subjects).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        )}
         <button
           className="btn btn-primary"
           onClick={handleNew}

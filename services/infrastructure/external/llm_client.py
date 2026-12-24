@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import AsyncIterator, Optional
+from typing import AsyncIterator, Awaitable, Callable, Optional
 
 import structlog
 from openai import AsyncOpenAI, APIConnectionError, APIStatusError, APITimeoutError, RateLimitError
@@ -33,6 +33,7 @@ from config import get_settings
 from shared.logging import report_trace_event, span_id_var, trace_id_var
 
 logger = structlog.get_logger()
+MemoryReader = Callable[[], Awaitable[str | None]]
 
 
 class ModelCallError(Exception):
@@ -204,12 +205,14 @@ class LLMClient:
     async def chat(
         self, user_content: str, *, system_prompt=None, history=None, model=None,
         temperature: float = 0.7, max_tokens: int | None = 2048,
+        memory_reader: MemoryReader | None = None,
     ) -> ChatResult:
         # Some Responses gateways only accept streaming, even for synchronous callers.
         result = ChatResult(content="", model_name=model or self.default_model)
         async for chunk in self._run(
             user_content, system_prompt, history, result.model_name, temperature, max_tokens,
             stream=self.api_protocol == "responses" and self.stream_enabled,
+            memory_reader=memory_reader,
         ):
             result.content += chunk.delta
             if chunk.finish_reason:
@@ -221,14 +224,15 @@ class LLMClient:
     async def chat_stream(
         self, user_content: str, *, system_prompt=None, history=None, model=None,
         temperature: float = 0.7, max_tokens: int | None = 2048,
+        memory_reader: MemoryReader | None = None,
     ) -> AsyncIterator[StreamChunk]:
         async for chunk in self._run(
             user_content, system_prompt, history, model or self.default_model,
-            temperature, max_tokens, stream=self.stream_enabled,
+            temperature, max_tokens, stream=self.stream_enabled, memory_reader=memory_reader,
         ):
             yield chunk
 
-    async def _run(self, content, prompt, history, model, temperature, max_tokens, stream):
+    async def _run(self, content, prompt, history, model, temperature, max_tokens, stream, memory_reader=None):
         responses = self.api_protocol == "responses"
         path = "/responses" if responses else "/chat/completions"
         messages = self._build_messages(content, None if responses else prompt, history)
@@ -253,6 +257,12 @@ class LLMClient:
         emitted = False
         for attempt in range(self.max_retries + 1):
             meta["attempt"] = attempt + 1
+            if memory_reader:
+                memory = await memory_reader()
+                # Rebuild from original history on each attempt. Preferences are not system instructions.
+                payload["input" if responses else "messages"] = (
+                    [*items[:-1], {"role": "user", "content": memory}, items[-1]] if memory else items
+                )
             try:
                 async for chunk in self._responses(payload) if responses else self._completions(payload):
                     emitted |= bool(chunk.delta.strip())

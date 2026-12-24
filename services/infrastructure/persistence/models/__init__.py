@@ -6,6 +6,7 @@ from infrastructure.persistence.models.base import Base, TimestampMixin, SoftDel
 
 # ── tutor ──
 from infrastructure.persistence.models.tutor import Conversation, Message
+from infrastructure.persistence.models.memory import MemorySettings, StudentMemory
 
 # ── content ──
 from infrastructure.persistence.models.content import (
@@ -54,6 +55,8 @@ __all__ = [
     "generate_uuid7",
     # tutor
     "Conversation",
+    "MemorySettings",
+    "StudentMemory",
     "Message",
     # content
     "Textbook",

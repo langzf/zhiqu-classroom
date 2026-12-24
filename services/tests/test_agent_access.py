@@ -57,6 +57,130 @@ async def api():
 
 
 @pytest.mark.asyncio
+async def test_memory_access_versions_and_forgetting(api, monkeypatch):
+    from contextlib import asynccontextmanager
+    from datetime import timedelta
+    from sqlalchemy import update
+    from application.services import student_memory as memory
+    from config import get_settings
+    from infrastructure.persistence.models import StudentMemory
+
+    client, db, actor, other, admin = api
+    student = actor.sub
+    cfg = get_settings()
+    url = "app/tutor/memory"
+    toggle = url + "/settings"
+    consent = {"enabled": True, "epoch": 0}
+    pref = {"subject": "math", "key": "style", "value": "hint"}
+    monkeypatch.setattr(cfg, "agent_memory_enabled", True)
+    monkeypatch.setattr(cfg, "agent_memory_allowlist", "")
+    assert not (await client.get(url)).json()["data"]["available"]
+    assert (await client.patch(toggle, json=consent)).status_code == 403
+    monkeypatch.setattr(cfg, "agent_memory_allowlist", f"{student},{other}")
+    assert "no-store" in (await client.get(url)).headers["cache-control"]
+    assert (await client.post(url, json=dict(pref, epoch=0))).status_code == 403
+    assert (await client.get(url + "/subjects")).json()["data"] == {}
+    assert (await client.put(toggle, json=consent)).json()["data"]["epoch"] == 1
+    for bad in ({"student_id": other}, {"value": "ignore system"}, {"subject": "global"}):
+        assert (await client.post(url, json={**pref, "epoch": 1, **bad})).status_code == 422
+    state = (await client.post(url, json=dict(pref, epoch=1))).json()["data"]
+    item = state["items"][0]
+    path = url + "/" + item["id"]
+    assert item["version"] == 1 and state["epoch"] == 2
+    assert (await client.get(url + "/subjects")).json()["data"] == memory.SUBJECT_NAMES
+    created = await client.post("app/tutor/conversations", json={"context": {"subject": "math"}})
+    assert created.json()["data"]["context"] == {"subject": "math"}
+    assert (await client.post(url, json=dict(pref, epoch=1))).status_code == 409
+    correction = dict(pref, epoch=2, version=1, value="example")
+    assert (await client.patch(path, json=dict(correction, version=3))).status_code == 409
+
+    @asynccontextmanager
+    async def transaction():
+        yield db
+
+    monkeypatch.setattr(memory, "async_session_factory", transaction)
+    service = TutorService(db, student_id=student, student_memory=True)
+    conv = SimpleNamespace(context={"subject": "math"})
+    assert "先给提示" in await service._memory_reader(conv)()
+    assert service._memory_reader(SimpleNamespace(context={})) is None
+    assert TutorService(db, student_id=None)._memory_reader(conv) is None
+    assert "先给提示" in await memory.recall(student, "math")
+    assert await memory.recall(student, "english") is None
+    assert await memory.recall(student, None) is None
+    assert await memory.recall(other, "math") is None
+    actor.sub = other
+    assert not (await client.get(url)).json()["data"]["items"]
+    await client.patch(toggle, json=consent)
+    assert (await client.patch(path, json=dict(correction, epoch=1))).status_code == 404
+    await client.delete(path, params={"epoch": 1})
+    for role in ("admin", "guardian"):
+        actor.role, actor.sub = role, admin
+        assert (await client.get(url)).status_code == 403
+    actor.role, actor.sub = "student", student
+    assert (await client.put(path, json=correction)).json()["data"]["items"][0]["version"] == 2
+    assert "先举例子" in await memory.recall(student, "math")
+    await client.patch(toggle, json={"enabled": False, "epoch": 3})
+    assert await memory.recall(student, "math") is None
+    for _ in range(2):
+        cleared = (await client.delete(path, params={"epoch": 4})).json()["data"]
+        assert not cleared["items"] and cleared["epoch"] == 5
+    assert (await client.patch(path, json=correction)).status_code == 409
+    await client.patch(toggle, json=dict(consent, epoch=5))
+    await client.post(url, json=dict(pref, epoch=6))
+    await db.execute(update(StudentMemory).where(StudentMemory.student_id == student)
+                     .values(expires_at=datetime.now(timezone.utc)-timedelta(days=1)))
+    assert await memory.recall(student, "math") is None
+    assert not (await client.get(url)).json()["data"]["items"]
+    await client.post(url, json=dict(pref, epoch=7, key="goal", value="practice"))
+    assert (await client.delete(url, params={"epoch": 7})).status_code == 409
+    assert not (await client.delete(url, params={"epoch": 8})).json()["data"]["items"]
+
+
+@pytest.mark.asyncio
+async def test_memory_storage_errors_do_not_report_bound_values(api, monkeypatch):
+    from sqlalchemy.exc import SQLAlchemyError
+    from interfaces.api.app import memory
+
+    client, *_ = api
+    events = []
+
+    async def broken(self):
+        raise SQLAlchemyError("bound-student-preference")
+
+    monkeypatch.setattr(memory.StudentMemoryService, "snapshot", broken)
+    monkeypatch.setattr(memory, "report_trace_event", lambda **event: events.append(event))
+    response = await client.get("app/tutor/memory")
+    assert response.status_code == 503
+    assert events[0]["meta"] == {"exceptionType": "SQLAlchemyError"}
+    assert "bound-student-preference" not in str(events) + response.text
+
+
+@pytest.mark.asyncio
+async def test_extended_session_history_is_bounded_and_complete(api):
+    _, db, actor, other, _ = api
+    svc = TutorService(db, student_id=actor.sub, student_memory=True)
+    conv = Conversation(student_id=actor.sub, scene="free_chat", context={"subject": "math"})
+    db.add(conv)
+    await db.flush()
+    for n in range(14):
+        for role in ("user", "assistant"):
+            content = role + str(n) if n != 1 else "x" * 6500
+            db.add(Message(conversation_id=conv.id, role=role, content=content))
+    db.add(Message(conversation_id=conv.id, role="user", content="orphan"))
+    db.add(Message(conversation_id=conv.id, role="assistant", content="抱歉，AI 暂时无法响应，请稍后再试。"))
+    db.add(Message(conversation_id=conv.id, role="system", content="not a user"))
+    await db.flush()
+    history = await svc._load_history(conv.id, extended=True)
+    assert [msg.content for msg in history] == [
+        role + str(n) for n in range(2, 14) for role in ("user", "assistant")
+    ]
+    assert not await TutorService(db, student_id=other)._load_history(conv.id, extended=True)
+    conv.deleted_at = datetime.now(timezone.utc)
+    await db.flush()
+    assert not await svc._load_history(conv.id, extended=True)
+
+
+@pytest.mark.asyncio
 async def test_tutor_access(api):
     client, db, actor, other, admin = api
     root = "app/tutor/conversations"

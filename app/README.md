@@ -2,6 +2,8 @@
 
 学生课后学习入口：知识点学习、AI游戏、短视频、练习任务。
 
+学习记忆试点：[我的 → 学习记忆](src/components/MemorySettings.tsx) 管理学科偏好、到期时间和近期目标；[新对话](src/pages/ChatPage.tsx) 默认为自由问答，选择学科才带入 `context.subject`。偏好仅保存在[服务端](../services/README.md)，不写入浏览器存储或聊天正文。
+
 AI 助教从 [tutor.ts](src/api/tutor.ts) 请求学生会话流，与管理端共用 [TutorStream](../packages/shared/src/utils/tutor-stream.ts)。只读试点由[服务端](../services/README.md)控制；H5 不传学生身份参数或工具指令。收到完整的 `[DONE]` 才结束回复。
 
 同页发送失败后，原文重试沿用 Idempotency-Key，成功后再发相同内容使用新键。每次 HTTP 请求使用独立 Trace 上下文，服务端回放已提交的正文，不重走工具调用。

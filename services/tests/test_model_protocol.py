@@ -122,6 +122,49 @@ async def test_permanent_error_no_retry(upstream, status, code, category):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["chat_completions", "responses"])
+@pytest.mark.parametrize("stream", [True, False])
+async def test_memory_rechecked_before_retry(upstream, protocol, stream):
+    requests, replies = upstream
+    reader = AsyncMock(side_effect=["先给提示", None])
+    body = completed() if protocol == "responses" else {
+        "choices": [{"message": {"content": "你好"}, "finish_reason": "stop"}],
+    }
+    replies.extend([httpx.Response(502), response(body)])
+    client = LLMClient.from_config(config(api_protocol=protocol, stream_enabled=False, max_retries=1))
+    try:
+        args = dict(user_content="当前问题", system_prompt="教学规则", memory_reader=reader)
+        if stream:
+            assert "".join([c.delta async for c in client.chat_stream(**args)]) == "你好"
+        else:
+            assert (await client.chat(**args)).content == "你好"
+        key = "input" if protocol == "responses" else "messages"
+        first, second = [payload[key] for _, payload in requests]
+        assert first[-2] == {"role": "user", "content": "先给提示"}
+        assert first[-1] == second[-1] == {"role": "user", "content": "当前问题"}
+        assert "先给提示" not in str(requests[1])
+        assert reader.await_count == 2
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_memory_failure_is_optional_and_private(monkeypatch):
+    import asyncio
+    from application.services import student_memory as memory
+
+    monkeypatch.setattr(memory, "available", lambda _: True)
+    traces = []
+    monkeypatch.setattr(memory, "report_trace_event", lambda **event: traces.append(event))
+    monkeypatch.setattr(memory, "_read", AsyncMock(side_effect=RuntimeError("private data")))
+    assert await memory.recall("student-id", "math") is None
+    monkeypatch.setattr(memory, "_read", lambda *_: asyncio.sleep(1))
+    assert await memory.recall("student-id", "math") is None
+    assert [t["meta"]["exceptionType"] for t in traces] == ["RuntimeError", "TimeoutError"]
+    assert "student-id" not in str(traces) and "private data" not in str(traces)
+
+
+@pytest.mark.asyncio
 async def test_stream_failure_no_history(upstream, monkeypatch):
     requests, replies = upstream
     replies.append(response([{"type": "response.output_text.delta", "delta": "partial"}]))
