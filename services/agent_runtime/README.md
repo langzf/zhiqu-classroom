@@ -2,6 +2,8 @@
 
 这里包含 P1 只读工具及 P2 的本地记忆规则，不是通用工具执行器。配置和验收见[服务端手册](../README.md)与[设计](../../docs/architecture/agent-runtime.md)。
 
+[记忆作业](../application/services/memory_jobs.py)在完整问答提交后独立核验来源，只生成候选。整理器不能覆盖用户确认的值。涉及异步消费、重试、并发或撤销时，使用可丢弃 PostgreSQL 运行[跨连接测试](../tests/test_memory_jobs.py)。
+
 - [memory_rules.py](memory_rules.py)：受限的按学科摘要、明确偏好整句匹配。新增规则须验证引用、否定、转写不会直接成为长期偏好。写入和删除见 [memory_turns.py](../application/services/memory_turns.py)。
 - [context_budget.py](context_budget.py)：按完整问答裁剪上下文，优先保留当前问题和最近两轮。可选[摘要分组](../application/services/session_summary.py)只能返回已有主题编号的排列。失败回退本地摘要，未解问题优先。预算和开关见[运行手册](../README.md)。
 - [review_coach.py](../application/services/review_coach.py)：仅匹配明确复习建议，校验两组试点资格，通过 review_plan 记录本地查询，不向外部模型发送任务数据。

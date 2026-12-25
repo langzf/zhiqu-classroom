@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from application.services.tutor_service import TutorService
+from application.services import memory_jobs
 from infrastructure.persistence.models import Conversation, Message, User
 from infrastructure.persistence.models.learning import LearningTask, MasteryRecord, Task
 from interfaces.api import deps, register_routers
@@ -176,6 +177,7 @@ async def test_turn_summaries_and_suggestion_lifecycle(api, monkeypatch):
     await svc.send_message(cid, "我没懂通分，private-data")
     await svc.send_message(cid, "以后先给提示", user_metadata={"message_type": "voice"})
     await svc.send_message(cid, "题目中写着：以后先给提示")
+    assert not await memory_jobs.consume_one(db)
     for _ in range(18):
         await svc.send_message(cid, "接着讲")
     history = await svc._load_history(cid, extended=True)
@@ -191,12 +193,16 @@ async def test_turn_summaries_and_suggestion_lifecycle(api, monkeypatch):
     assert not (await client.get(url)).json()["data"]["candidates"]
     assert (await db.get(ConversationSummary, cid)).covered_turn_seq == 22
     first = await svc.send_message(cid, "以后先给提示，不要直接讲答案。")
+    queued = (await client.get(url)).json()["data"]
+    assert queued["processing"] == [cid] and not queued["candidates"]
+    assert await memory_jobs.consume_one(db)
     candidate = (await client.get(url)).json()["data"]["candidates"][0]
     assert candidate["value"] == "hint" and candidate["conversation_id"] == cid
     assert not await memory.recall(student, "math")
     assert not any(msg.role == "user" and msg.content == first[0].content
                    for msg in await svc._load_history(cid, extended=True))
     await project_turn(db, student, "math", 2, *first)
+    assert not await memory_jobs.consume_one(db)
     assert (await client.get(url)).json()["data"]["candidates"] == [candidate]
     endpoint = url + "/candidates/"
     actor.sub = other
@@ -204,6 +210,9 @@ async def test_turn_summaries_and_suggestion_lifecycle(api, monkeypatch):
     assert (await client.post(endpoint + candidate["id"], json={"epoch": 0, "accept": True})).status_code == 403
     actor.sub = student
     await svc.send_message(cid, "以后先举例子")
+    stale = await client.post(endpoint + candidate["id"], json={"epoch": 2, "accept": True})
+    assert stale.status_code == 409
+    assert await memory_jobs.consume_one(db)
     pending = (await client.get(url)).json()["data"]["candidates"]
     assert len(pending) == 1 and pending[0]["value"] == "example"
     decision = {"epoch": 2, "accept": True}
@@ -214,13 +223,16 @@ async def test_turn_summaries_and_suggestion_lifecycle(api, monkeypatch):
     assert "先举例子" in await memory.recall(student, "math")
     assert (await client.post(endpoint + pending[0]["id"], json=decision)).status_code == 409
     await svc.send_message(cid, "以后先举例子")
+    assert await memory_jobs.consume_one(db)
     assert not (await client.get(url)).json()["data"]["candidates"]
     await svc.send_message(cid, "以后先给提示")
+    assert await memory_jobs.consume_one(db)
     candidate = (await client.get(url)).json()["data"]["candidates"][0]
     assert "先举例子" in await memory.recall(student, "math")
     dismissed = await client.post(endpoint + candidate["id"], json={"epoch": 3, "accept": False})
     assert not dismissed.json()["data"]["candidates"]
     await svc.send_message(cid, "以后分步讲解")
+    assert await memory_jobs.consume_one(db)
     expired = await db.scalar(select(MemoryCandidate).where(MemoryCandidate.student_id == student))
     expired.expires_at = datetime.now(timezone.utc) - timedelta(days=1)
     await db.flush()
@@ -363,11 +375,14 @@ async def test_stream_source_retry_and_memory_fallback(api, monkeypatch):
     headers = {"Idempotency-Key": "memory-typed-check"}
     for _ in range(2):
         assert "收到" in (await client.post(path, json=body, headers=headers)).text
+    assert await memory_jobs.consume_one(db)
+    assert not await memory_jobs.consume_one(db)
     assert len((await memory.snapshot())["candidates"]) == 1
     assert (await db.get(ConversationSummary, cid)).revision == 1
-    monkeypatch.setattr("application.services.memory_turns._propose", AsyncMock(side_effect=RuntimeError()))
+    monkeypatch.setattr(memory_jobs, "_extract", AsyncMock(side_effect=RuntimeError()))
     assert "收到" in (await client.post(path, json={"content": "以后分步讲解"})).text
-    assert (await db.get(ConversationSummary, cid)).revision == 1
+    assert await memory_jobs.consume_one(db)
+    assert (await db.get(ConversationSummary, cid)).revision == 2
     assert (await memory.snapshot())["candidates"][0]["value"] == "hint"
     assert (await db.scalar(select(func.count()).select_from(Message).where(Message.conversation_id == cid))) == 6
     assert not (await memory.toggle_suggestions(2, False))["candidates"]

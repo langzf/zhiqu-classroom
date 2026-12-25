@@ -35,8 +35,18 @@ Page({
     const ticket = this.memoryTicket = (this.memoryTicket || 0) + 1;
     this.setData(memoryView(null));
     try {
-      const state = await memoryRequest();
-      if (ticket !== this.memoryTicket || owner.id !== (getUser() || {}).id) return;
+      let state = await memoryRequest();
+      const stale = () => ticket !== this.memoryTicket || owner.id !== (getUser() || {}).id;
+      for (let i = 0; state && state.processing && state.processing.length; i++) {
+        if (i >= 5) {
+          state = { ...state, candidates: [] };
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 500));
+        if (stale()) return;
+        state = await memoryRequest();
+      }
+      if (stale()) return;
       this.setData(memoryView(state, this.data.memorySubject && this.data.memorySubject.id));
     } catch {
       // A missing pilot or an old server must not block the rest of the profile.

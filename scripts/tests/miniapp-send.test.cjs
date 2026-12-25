@@ -58,6 +58,33 @@ test('text retries reuse the key but a new deliberate send does not', async () =
   assert.notEqual(keys[1], keys[2]);
 });
 
+test('memory suggestion waits for the current job and never confirms a stale card', async t => {
+  let calls = 0;
+  const shown = [];
+  t.mock.method(wx, 'request', opts => {
+    if (!opts.url.endsWith('/tutor/memory')) return;
+    calls++;
+    const data = {
+      available: true, items: [], subjects: { math: '数学' },
+      fields: { style: { label: '讲解方式', days: 90, options: { hint: '先给提示', example: '先举例子' } } },
+      processing: calls === 1 ? ['demo'] : [],
+      candidates: [{ id: 'one', conversation_id: 'demo', key: 'style', subject: 'math',
+        value: calls === 1 ? 'hint' : 'example' }]
+    };
+    opts.success({ statusCode: 200, data: { code: 0, data } });
+  });
+  wx.showModal = async ({ content }) => { shown.push(content); return { confirm: false }; };
+  page.data.id = 'demo';
+  await page.offerPreference();
+  assert.equal(calls, 2);
+  assert.deepEqual(shown, ['记住「先举例子」90天？']);
+  calls = 0;
+  const old = page.offerPreference();
+  page.suggestionTicket++;
+  await old;
+  assert.equal(shown.length, 1);
+});
+
 test('unloaded conversation cannot submit a stale recorder callback', () => {
   sent.length = 0;
   page.toggleRecord();

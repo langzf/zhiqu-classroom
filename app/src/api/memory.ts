@@ -21,6 +21,7 @@ export interface MemoryState {
   suggestions: boolean;
   extract_available: boolean;
   candidates: Candidate[];
+  processing?: string[];
   epoch: number;
   subjects: Record<string, string>;
   fields: Record<string, { label: string; days: number; options: Record<string, string> }>;

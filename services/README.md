@@ -27,7 +27,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 ## 对话协议
 
-升级依赖并备份数据库后运行 `alembic upgrade head`（版本 `d721a6ea71c1`），再启动新后端并发布前端。本次只给摘要表增加可空 focus。若从更早版本升级，`c71f04e8b812` 会扫描 messages，按 (created_at, id) 为严格交替、完整的旧会话补轮次；其他旧会话保留空编号。安排维护窗口，暂停消息写入，避免新旧后端混写。生产回退先停开关并保留新表；降级到 `f42a9bcde104` 会删除来源关联的偏好、摘要和候选。
+升级依赖并备份数据库后运行 `alembic upgrade head`（版本 `e431d67ba099`），再启动新后端并发布前端。本次新增 memory_jobs 和 memory_settings.last_organized_at，不扫描历史消息。若从更早版本升级，`c71f04e8b812` 会扫描 messages，按 (created_at, id) 为严格交替、完整的旧会话补轮次；其他旧会话保留空编号。安排维护窗口，暂停消息写入，避免新旧后端混写。生产回退先停开关并保留新表；降级到 `d721a6ea71c1` 会丢弃排队作业，降到 `f42a9bcde104` 还会删除来源关联的偏好、摘要和候选。
 旧配置默认 `chat_completions`、上游流式开启、超时 60 秒、最大重试 2 次。
 回退应用保留新增表。降级到 `d2c3b571e830` 会删除工具验证和运行记录，仅用于可丢弃的测试库。
 
@@ -64,7 +64,14 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 - 仅在新客户端发布后给测试账号额外开启 `AGENT_MEMORY_EXTRACT_ENABLED=true`，重启服务，学生再打开「从聊天中建议偏好」。试发“以后先给提示”，在聊天或个人页确认，随后换端检查。只处理新学科文字消息，不处理录音、带 `input_source=transcript` 的 H5 转写或历史重放。旧 H5 不标记转写来源，测试时请强制刷新。
 - PUT `/suggestions` 接收 enabled、epoch，POST `/candidates/{id}` 接收 accept、epoch。候选只保留 7 天，同学科同字段只留最新一条，不能直接参与召回。忽略、冲突替换、手动更正、删除来源会话、清空和停用均需回归；关闭建议不删除已确认项。删除来源会话使对应确认项失效；主动在设置更正后改为独立手动来源。
 - 同时通过只读任务与学习记忆两组服务开关和名单后，在数学对话问“今晚该复习什么？”。[本地复习建议](application/services/review_coach.py) 统计本学科非过期状态的自主任务和已发布且本人有进度的任务。关闭个人偏好后仍可问任务，但不再使用偏好。没有对应学科记录时提示补充章节，不根据自报分数诊断。Trace 运行类型 `review_plan`，模型调用次数 0。
-- [投影逻辑](application/services/memory_turns.py) 与消息同事务，独立保存点内失败跳过，不异步重扫原文。排查 `memory_epoch_unavailable`、`tutor_memory_projection_skipped` 事件。摘要不是知识掌握记录。清空或关闭学习记忆时清除摘要，聊天消息保留。
+- [投影逻辑](application/services/memory_turns.py) 在消息事务的保存点内生成摘要和任务引用。入队本身失败时跳过该轮增强，排查 `memory_epoch_unavailable`、`tutor_memory_projection_skipped`。摘要不是知识掌握记录。清空或关闭学习记忆时清除摘要，聊天消息保留。
+
+### 异步提取与整理
+
+- 上述记忆、提取开关及名单生效后，[消费者](application/services/memory_jobs.py)随 API 生命周期启动，不需要额外容器。新文字消息只对带明确长期意图前缀的短句入队，队列不复制正文。消费者校验授权代次、账号状态、学科、完整轮次、文本来源，用本地规则提取，不调用外部模型。学生修改设置时旧代次作业失效。删除会话会删除来源关联任务。服务级开关关闭只暂停消费，不等于个人撤销；重新开启时尚未过期的任务仍须重新核验。
+- 以来源消息唯一去重，按学生串行。PostgreSQL 短事务行锁在进程退出时自动释放，任务与候选同事务更新。失败间隔 2/4/8/16 秒，最多 5 次，随后标记 failed，不自动重放。按原请求 Trace 查询 `memory_job_processed`、`memory_job_retry`、`memory_job_failed`；循环故障查 `memory_worker_error`。检查积压：`SELECT status, count(*), min(created_at) FROM memory_jobs GROUP BY status;`。排障后由本人重新表达偏好，不手工重置过期记录。任务及候选按入队时间最多保留 7 天，每小时清理。
+- GET 学习记忆返回 processing（本人待处理会话 ID 列表）。有待处理作业时确认/忽略旧卡返回 409，稍后重新加载。两端最多间隔 500 ms 重查 5 次，聊天可继续，延迟结果到个人页查看。
+- 整理准入：首次整理或距上次整理至少 24 小时、有待确认项，并且至少 5 个不同的会话有新完成的学科问答（可属于同一学科）。仅删除过期、重复或证据失效的建议，不改已确认偏好。检查 `memory_organized`。使用专用空测试库执行 `pytest -q tests/test_memory_jobs.py`，测试会提交多个独立连接的事务，严禁指向业务库。
 
 ### 上下文预算与可选摘要模型
 

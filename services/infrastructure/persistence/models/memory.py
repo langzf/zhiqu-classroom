@@ -1,7 +1,7 @@
 """Confirmed student settings only. Do not store prompts or transcripts here."""
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -16,6 +16,29 @@ class MemorySettings(Base):
     enabled: Mapped[bool] = mapped_column(default=False)
     suggestions: Mapped[bool] = mapped_column(server_default="false")
     epoch: Mapped[int] = mapped_column(default=0)
+    last_organized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MemoryJob(Base):
+    """The original student message is the only input; never copy it into the queue."""
+    __tablename__ = "memory_jobs"
+    __table_args__ = (
+        Index("ix_memory_jobs_due", "status", "next_attempt"),
+        Index("ix_memory_jobs_owner", "student_id", "status", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    student_id: Mapped[str] = mapped_column(UUID(as_uuid=False),
+                                            ForeignKey("memory_settings.student_id", ondelete="CASCADE"))
+    source_id: Mapped[str] = mapped_column(UUID(as_uuid=False), ForeignKey("messages.id", ondelete="CASCADE"),
+                                           unique=True)
+    epoch: Mapped[int]
+    subject: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(12), server_default="pending")
+    attempts: Mapped[int] = mapped_column(server_default="0")
+    next_attempt: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    trace_id: Mapped[str] = mapped_column(String(128))
 
 
 class StudentMemory(Base):

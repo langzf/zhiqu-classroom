@@ -8,6 +8,8 @@
 
 开启「从聊天中建议偏好」后，在[学科会话](src/pages/ConversationPage.tsx)输入“以后先给提示”。SSE 完成后可确认或忽略候选，尚未处理的条目也可在个人页查看。H5 转写使用 `input_source=transcript`，不生成候选。额外开关与旧客户端限制见服务端手册。
 
+服务端异步提取。当前会话在 processing 中时，[确认卡](src/components/MemorySettings.tsx)最多重查 5 次，不显示尚未更新的旧卡。超时后可在个人页重新查看。
+
 AI 助教从 [tutor.ts](src/api/tutor.ts) 请求学生会话流，与管理端共用 [TutorStream](../packages/shared/src/utils/tutor-stream.ts)。只读试点由[服务端](../services/README.md)控制；H5 不传学生身份参数或工具指令。收到完整的 `[DONE]` 才结束回复。
 
 同页发送失败后，原文重试沿用 Idempotency-Key，成功后再发相同内容使用新键。每次 HTTP 请求使用独立 Trace 上下文，服务端回放已提交的正文，不重走工具调用。

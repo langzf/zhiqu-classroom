@@ -25,6 +25,12 @@ PREFERENCES = {
 }
 
 
+def preference_intent(text):
+    return len(text) <= 64 and bool(re.match(
+        r"^(?:请)?(?:以后|今后|请记住|记住|我的近期目标是)", re.sub(r"[，,。！!\s]", "", text)
+    ))
+
+
 def preference(text):
     if len(text) > 64:
         return None

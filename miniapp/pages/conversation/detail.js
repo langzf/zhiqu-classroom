@@ -170,6 +170,7 @@ Page({
   async send() {
     const text = this.data.input.trim();
     if (!text || this.data.sending) return;
+    this.suggestionTicket = (this.suggestionTicket || 0) + 1;
 
     const userMessage = {
       id: `local-user-${Date.now()}`,
@@ -208,10 +209,17 @@ Page({
   },
 
   async offerPreference() {
+    const ticket = this.suggestionTicket;
     try {
-      const state = await memoryRequest();
+      let state = await memoryRequest();
+      for (let i = 0; state && (state.processing || []).includes(this.data.id); i++) {
+        if (i >= 5) return;
+        await new Promise(resolve => setTimeout(resolve, 500));
+        if (this.closed || ticket !== this.suggestionTicket) return;
+        state = await memoryRequest();
+      }
       const item = proposals(state).find(c => c.conversationId === this.data.id);
-      if (!item || this.closed || this.data.recording || this.data.sending) return;
+      if (!item || this.closed || ticket !== this.suggestionTicket || this.data.recording || this.data.sending) return;
       const answer = await wx.showModal({
         title: item.title, content: item.text, confirmText: '记住', cancelText: '稍后'
       });

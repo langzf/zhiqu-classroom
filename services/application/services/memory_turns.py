@@ -1,15 +1,16 @@
 """Optional projections of a completed turn. Never replay historical chats to extract preferences."""
-from datetime import datetime, timedelta, timezone
+import re
 
 from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
 
-from agent_runtime.memory_rules import preference, summarize
+from agent_runtime.memory_rules import preference_intent, summarize
 from application.services.student_memory import available
 from config import get_settings
 from infrastructure.persistence.models import (
-    ConversationSummary, MemoryCandidate, MemorySettings, Message, StudentMemory,
+    ConversationSummary, MemoryCandidate, MemoryJob, MemorySettings, Message, StudentMemory,
 )
-from shared.logging import report_trace_event
+from shared.logging import generate_trace_id, report_trace_event, trace_id_var
 
 
 async def capture_epoch(db, student_id):
@@ -39,7 +40,7 @@ async def project_turn(db, student_id, subject, epoch, question, answer):
             settings = await db.scalar(select(MemorySettings).where(
                 MemorySettings.student_id == student_id, MemorySettings.enabled.is_(True),
                 MemorySettings.epoch == epoch,
-            ).with_for_update(nowait=True).execution_options(populate_existing=True))
+            ).with_for_update().execution_options(populate_existing=True))
             if settings is None:
                 return
             summary = await db.get(ConversationSummary, question.conversation_id)
@@ -57,27 +58,16 @@ async def project_turn(db, student_id, subject, epoch, question, answer):
             summary.covered_turn_seq = question.turn_seq
             summary.revision += 1
             summary.memory_epoch = epoch
-            if settings.suggestions and get_settings().agent_memory_extract_enabled:
-                choice = preference(question.content)
-                if choice:
-                    await _propose(db, student_id, subject, question.id, *choice)
+            if (settings.suggestions and get_settings().agent_memory_extract_enabled
+                    and preference_intent(question.content)):
+                trace = trace_id_var.get()
+                await db.execute(insert(MemoryJob).values(
+                    student_id=student_id, source_id=question.id, subject=subject, epoch=epoch,
+                    trace_id=trace if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", trace) else generate_trace_id(),
+                ).on_conflict_do_nothing(index_elements=["source_id"]))
     except Exception as exc:
         report_trace_event(level="warn", message="tutor_memory_projection_skipped",
                            meta={"exceptionType": type(exc).__name__})
-
-
-async def _propose(db, student_id, subject, source_id, key, value):
-    now = datetime.now(timezone.utc)
-    await db.execute(delete(MemoryCandidate).where(
-        MemoryCandidate.student_id == student_id, MemoryCandidate.subject == subject, MemoryCandidate.key == key,
-    ))
-    existing = await db.scalar(select(StudentMemory.value).where(
-        StudentMemory.student_id == student_id, StudentMemory.subject == subject,
-        StudentMemory.key == key, StudentMemory.expires_at > now,
-    ))
-    if existing != value:
-        db.add(MemoryCandidate(student_id=student_id, subject=subject, key=key, value=value,
-                               source_id=source_id, expires_at=now + timedelta(days=7)))
 
 
 async def forget_conversation(db, conversation):
@@ -89,6 +79,7 @@ async def forget_conversation(db, conversation):
     await db.execute(delete(ConversationSummary).where(ConversationSummary.conversation_id == conversation.id))
     if settings:
         sources = select(Message.id).where(Message.conversation_id == conversation.id)
+        await db.execute(delete(MemoryJob).where(MemoryJob.student_id == owner, MemoryJob.source_id.in_(sources)))
         for model in (MemoryCandidate, StudentMemory):
             result = await db.execute(delete(model).where(model.student_id == owner, model.source_id.in_(sources)))
             if result.rowcount:

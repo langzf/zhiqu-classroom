@@ -18,23 +18,37 @@ export function MemorySettings({ conversationId }: { conversationId?: string }) 
 
   useEffect(() => {
     if (busy) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = () => {
       if (document.hidden) return;
+      clearTimeout(timer);
       const ticket = ++revision.current;
-      void memoryRequest().then(next => {
-        if (ticket === revision.current) {
-          setState(next);
-          setNotice('');
+      const check = async (remaining: number) => {
+        if (ticket !== revision.current || document.hidden) return;
+        const next = await memoryRequest();
+        if (ticket !== revision.current) return;
+        if (next?.processing?.length && (!conversationId || next.processing.includes(conversationId))) {
+          if (remaining) {
+            timer = setTimeout(() => void check(remaining - 1).catch(() => {}), 500);
+            return;
+          }
+          setState({ ...next, candidates: [] });
+          setNotice('偏好建议仍在处理，请稍后在学习记忆中查看');
+          return;
         }
-      }).catch(() => {});
+        setState(next);
+        setNotice('');
+      };
+      void check(5).catch(() => {});
     };
     if (!state) refresh();
     document.addEventListener('visibilitychange', refresh);
     return () => {
       ++revision.current;
+      clearTimeout(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [busy, state]);
+  }, [busy, state, conversationId]);
 
   if (!state) return null;
   const { epoch, enabled, items, subjects, fields } = state;

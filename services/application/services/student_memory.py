@@ -1,6 +1,6 @@
 """Only student-confirmed choices can affect future conversations."""
 import asyncio
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 
@@ -8,10 +8,12 @@ from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from agent_runtime.memory_rules import summary_context
-from application.services import session_summary
+from application.services import memory_jobs, session_summary
 from config import get_settings
 from infrastructure.persistence.database import async_session_factory
-from infrastructure.persistence.models import Conversation, ConversationSummary, MemoryCandidate, MemorySettings, Message, StudentMemory
+from infrastructure.persistence.models import (
+    Conversation, ConversationSummary, MemoryCandidate, MemoryJob, MemorySettings, Message, StudentMemory,
+)
 from shared.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from shared.logging import report_trace_event
 
@@ -76,7 +78,15 @@ class StudentMemoryService:
         extract = get_settings().agent_memory_extract_enabled
         suggestions = bool(setting and setting.enabled and setting.suggestions)
         candidates = []
+        processing = []
         if suggestions and extract:
+            processing = list(await self.db.scalars(
+                select(Message.conversation_id).join(MemoryJob, MemoryJob.source_id == Message.id)
+                .join(Conversation, Message.conversation_id == Conversation.id)
+                .where(MemoryJob.student_id == self.student_id, MemoryJob.epoch == setting.epoch,
+                       MemoryJob.status == "pending", Conversation.student_id == self.student_id,
+                       Conversation.deleted_at.is_(None)).distinct()
+            ))
             pending = await self.db.execute(
                 select(MemoryCandidate, Message.conversation_id)
                 .join(Message).join(Conversation).where(
@@ -93,6 +103,7 @@ class StudentMemoryService:
         return {
             "available": True, "enabled": bool(setting and setting.enabled),
             "extract_available": extract, "suggestions": suggestions, "candidates": candidates,
+            "processing": processing,
             "epoch": setting.epoch if setting else 0,
             "subjects": SUBJECT_NAMES, "fields": FIELDS,
             "items": [
@@ -118,6 +129,7 @@ class StudentMemoryService:
 
     async def _finish(self, setting, *, reset_context=False):
         setting.epoch += 1
+        await self.db.execute(delete(MemoryJob).where(MemoryJob.student_id == self.student_id))
         if reset_context:
             await self.db.execute(delete(ConversationSummary).where(ConversationSummary.conversation_id.in_(
                 select(Conversation.id).where(Conversation.student_id == self.student_id)
@@ -166,7 +178,18 @@ class StudentMemoryService:
         )
         if not candidate or not _valid(candidate):
             raise NotFoundError("candidate")
+        # A client may be holding an old card while a newer preference waits
+        # for extraction. Do not advance the epoch and discard that new input.
+        if await self.db.scalar(select(MemoryJob.id).where(
+            MemoryJob.student_id == self.student_id, MemoryJob.epoch == epoch,
+            MemoryJob.status == "pending",
+        ).limit(1)):
+            raise ConflictError("偏好建议仍在处理，请稍后刷新再确认")
         if accept:
+            if await memory_jobs.source_choice(
+                self.db, self.student_id, candidate.source_id, candidate.subject
+            ) != (candidate.key, candidate.value):
+                raise _conflict()
             await self._write(candidate.subject, candidate.key, candidate.value, source_id=candidate.source_id)
         await self.db.delete(candidate)
         return await self._finish(setting)
@@ -299,6 +322,7 @@ async def recall(student_id, subject, conversation_id=None, before=None, prepare
 
 async def purge_expired():
     async with async_session_factory.begin() as db:
+        await db.execute(delete(MemoryJob).where(MemoryJob.created_at <= func.now() - memory_jobs.RETENTION))
         await db.execute(delete(StudentMemory).where(StudentMemory.expires_at <= func.now()))
         await db.execute(delete(MemoryCandidate).where(MemoryCandidate.expires_at <= func.now()))
 
@@ -314,11 +338,13 @@ async def memory_lifespan(app):
                                    meta={"exceptionType": type(exc).__name__})
             await asyncio.sleep(3600)
 
-    task = asyncio.create_task(cleanup())
+    tasks = [asyncio.create_task(cleanup())]
+    if memory_jobs.enabled():
+        tasks.append(asyncio.create_task(memory_jobs.run_worker()))
     try:
         yield
     finally:
-        task.cancel()
+        for task in tasks:
+            task.cancel()
         await session_summary.shutdown()
-        with suppress(asyncio.CancelledError):
-            await task
+        await asyncio.gather(*tasks, return_exceptions=True)
