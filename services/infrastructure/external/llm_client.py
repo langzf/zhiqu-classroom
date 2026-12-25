@@ -98,6 +98,7 @@ class ChatMessage:
     """单条对话消息"""
     role: str  # system / user / assistant
     content: str
+    turn_seq: int | None = None  # Local history boundary only; not sent to the gateway.
 
 
 @dataclass

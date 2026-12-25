@@ -38,6 +38,10 @@ class SettingsUpdate(Revision):
     enabled: StrictBool
 
 
+class Decision(Revision):
+    accept: StrictBool
+
+
 class Preference(Revision):
     subject: Subject
     key: Literal["style", "detail", "goal"]
@@ -67,6 +71,16 @@ async def update_settings(body: SettingsUpdate, user: StudentUser, db: DbSession
 @router.post("")
 async def confirm_preference(body: Preference, user: StudentUser, db: DbSession):
     return ok(await StudentMemoryService(db, user.sub).save(**body.model_dump()))
+
+
+@router.put("/suggestions")
+async def toggle_suggestions(body: SettingsUpdate, user: StudentUser, db: DbSession):
+    return ok(await StudentMemoryService(db, user.sub).toggle_suggestions(body.epoch, body.enabled))
+
+
+@router.post("/candidates/{candidate_id}")
+async def decide(candidate_id: UUID, body: Decision, user: StudentUser, db: DbSession):
+    return ok(await StudentMemoryService(db, user.sub).decide(body.epoch, str(candidate_id), body.accept))
 
 
 @router.put("/{item_id}")

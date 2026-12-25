@@ -4,8 +4,22 @@ function memoryRequest(method = 'GET', suffix = '', data) {
   return request({ url: '/app/tutor/memory' + suffix, method, data });
 }
 
+function proposals(state) {
+  if (!state || !state.available) return [];
+  return (state.candidates || []).map(c => {
+    const field = state.fields[c.key];
+    const old = state.items.find(m => m.subject === c.subject && m.key === c.key);
+    return {
+      id: c.id, conversationId: c.conversation_id, epoch: state.epoch,
+      title: state.subjects[c.subject] + ' · ' + field.label,
+      text: '记住「' + field.options[c.value] + '」' + field.days + '天？'
+        + (old ? '将替换「' + field.options[old.value] + '」。' : '')
+    };
+  });
+}
+
 function memoryView(state, selected) {
-  if (!state || !state.available) return { memory: null, memoryRows: [], subjects: [] };
+  if (!state || !state.available) return { memory: null, memoryRows: [], subjects: [], proposals: [] };
   const subjects = Object.keys(state.subjects).map(id => ({
     id, name: state.subjects[id],
     label: state.subjects[id] + (state.items.some(m => m.subject === id) ? ' · 已记住' : '')
@@ -23,7 +37,8 @@ function memoryView(state, selected) {
       valueLabel: item ? field.options[item.value] : '未设置'
     };
   }).filter(row => state.enabled || row.item);
-  return { memory: state, memoryRows, subjects, memorySubject: subject, subjectIndex: subjects.indexOf(subject) };
+  return { memory: state, memoryRows, subjects, memorySubject: subject, subjectIndex: subjects.indexOf(subject),
+    proposals: proposals(state) };
 }
 
-module.exports = { memoryRequest, memoryView };
+module.exports = { memoryRequest, memoryView, proposals };

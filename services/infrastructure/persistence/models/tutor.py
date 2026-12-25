@@ -13,14 +13,12 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import (
-    Column,
     DateTime,
     ForeignKey,
     Index,
     Integer,
     String,
     Text,
-    func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -84,6 +82,7 @@ class Conversation(Base, TimestampMixin, SoftDeleteMixin):
     message_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, comment="冗余消息计数"
     )
+    last_turn_seq: Mapped[int] = mapped_column(Integer, server_default="0")
     last_message_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, comment="最后一条消息时间"
     )
@@ -108,6 +107,7 @@ class Message(Base, TimestampMixin):
     __tablename__ = "messages"
     __table_args__ = (
         Index("idx_msg_conv", "conversation_id", "created_at"),
+        Index("uq_turn_role", "conversation_id", "turn_seq", "role", unique=True),
     )
 
     id: Mapped[str] = mapped_column(
@@ -123,6 +123,7 @@ class Message(Base, TimestampMixin):
         nullable=False,
         comment="角色: user|assistant|system",
     )
+    turn_seq: Mapped[Optional[int]] = mapped_column(Integer)
     content: Mapped[str] = mapped_column(
         Text, nullable=False, comment="消息正文（Markdown）"
     )

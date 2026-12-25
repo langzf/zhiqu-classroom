@@ -12,11 +12,15 @@ from typing import Optional
 import structlog
 from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import noload
 
+from agent_runtime.memory_rules import preference
 from infrastructure.persistence.models import Conversation, Message
 from infrastructure.persistence.models.base import generate_uuid7
 from shared.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from shared.tutor_context import TutorContext
+from application.services.memory_turns import capture_epoch, forget_conversation, project_turn
+from application.services.student_memory import available, recall
 
 logger = structlog.get_logger()
 
@@ -78,13 +82,18 @@ class TutorService:
         self.student_id = student_id  # None only for the admin dependency
         self.student_memory = student_memory
 
-    def _memory_reader(self, conv):
-        from application.services.student_memory import available, recall
-
+    def _subject(self, conv):
         if not self.student_memory or not available(self.student_id):
             return None
-        subject = TutorContext.from_stored(conv.context).get("subject")
-        return (lambda: recall(self.student_id, subject)) if subject else None
+        return TutorContext.from_stored(conv.context).get("subject")
+
+    def _memory_reader(self, conv, history=()):
+        subject = self._subject(conv)
+        if not subject:
+            return None
+        before = history[0].turn_seq if history else None
+        cid = conv.id
+        return lambda: recall(self.student_id, subject, cid, before)
 
     # ── 会话 CRUD ─────────────────────────────────────
 
@@ -119,7 +128,7 @@ class TutorService:
 
     async def get_conversation(self, conversation_id: str) -> Conversation:
         """获取会话（不含消息列表）"""
-        stmt = select(Conversation).where(
+        stmt = select(Conversation).options(noload(Conversation.messages)).where(
             Conversation.id == conversation_id,
             Conversation.deleted_at.is_(None),
         )
@@ -146,7 +155,7 @@ class TutorService:
         page_size: int = 20,
     ) -> tuple[list[Conversation], int]:
         """会话列表（分页），管理后台可查看所有学生的会话"""
-        base = select(Conversation).where(
+        base = select(Conversation).options(noload(Conversation.messages)).where(
             Conversation.deleted_at.is_(None),
             Conversation.status == status,
         )
@@ -198,6 +207,7 @@ class TutorService:
         conv = await self.get_conversation(conversation_id)
         conv.deleted_at = datetime.now(timezone.utc)
         await self.db.flush()
+        await forget_conversation(self.db, conv)
         await self.db.refresh(conv)
         logger.info("conversation_soft_deleted", conversation_id=conversation_id)
         return conv
@@ -220,7 +230,9 @@ class TutorService:
         total = (await self.db.execute(count_stmt)).scalar() or 0
 
         items_stmt = (
-            base.order_by(Message.created_at.asc(), Message.id.asc())
+            base.order_by(Message.turn_seq.asc().nulls_first(),
+                          case((Message.turn_seq.is_not(None) & (Message.role == "assistant"), 1), else_=0),
+                          Message.created_at.asc(), Message.id.asc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
@@ -237,14 +249,24 @@ class TutorService:
             stmt = stmt.where(Conversation.student_id == self.student_id)
         changed = await self.db.scalar(stmt.values(
             message_count=Conversation.message_count + 2,
+            last_turn_seq=Conversation.last_turn_seq + 1,
             last_message_at=datetime.now(timezone.utc),
             title=case(
                 ((Conversation.message_count == 0) & (func.coalesce(Conversation.title, "") == ""), content[:50]),
                 else_=Conversation.title,
             ),
-        ).returning(Conversation.id))
+        ).returning(Conversation.last_turn_seq))
         if changed is None:
             raise ConflictError("会话已变更，无法保存回复，请刷新后重试")
+        return changed
+
+    async def _publish_pair(self, question, answer, subject, epoch):
+        seq = await self._record_turn(question.conversation_id, question.content)
+        question.turn_seq = answer.turn_seq = seq
+        self.db.add_all([question, answer])
+        await self.db.flush()
+        if subject:
+            await project_turn(self.db, self.student_id, subject, epoch, question, answer)
 
     async def send_message(
         self,
@@ -269,9 +291,9 @@ class TutorService:
             metadata_=user_metadata or {"message_type": "text"},
         )
         # 2. 调用 LLM 获取回复
+        subject = self._subject(conv)
+        epoch = await capture_epoch(self.db, self.student_id) if subject else None
         ai_reply = await self._call_llm(conv, content, response_language=response_language)
-        await self._record_turn(conversation_id, content)
-        self.db.add(user_msg)
 
         # 3. 保存 AI 回复
         assistant_msg = Message(
@@ -283,9 +305,7 @@ class TutorService:
             model_name=ai_reply.get("model_name"),
             metadata_={"message_type": "text", "tts_status": "skipped"},
         )
-        self.db.add(assistant_msg)
-
-        await self.db.flush()
+        await self._publish_pair(user_msg, assistant_msg, subject, epoch)
 
         logger.info(
             "message_sent",
@@ -295,6 +315,18 @@ class TutorService:
             token_count=ai_reply.get("token_count"),
         )
         return user_msg, assistant_msg
+
+    async def _local_review(self, conv, content):
+        from application.services.agent_pilot import execute_pilot
+        from application.services.review_coach import review_enabled, review_intent
+
+        if self.student_memory and review_intent(content) and review_enabled(self.student_id):
+            subject = self._subject(conv)
+            if not subject:
+                return "请在学科对话中提问，或告诉我想复习的章节。"
+            return await execute_pilot(self.db, self.student_id, conv.id, content, "review_plan",
+                                       None, None, subject=subject)
+        return None
 
     async def _pilot_reply(self, conv, content, resolved, llm):
         from application.services.agent_pilot import execute_pilot, pilot_intent
@@ -326,6 +358,9 @@ class TutorService:
         from config import get_settings
         from shared.exceptions import BusinessError
 
+        review = await self._local_review(conv, user_content)
+        if review is not None:
+            return {"content": review, "token_count": None, "model_name": None}
         resolved = await ModelConfigService(self.db, get_settings()).resolve_model("tutor_chat")
 
         # 2. 构建 system prompt
@@ -335,8 +370,8 @@ class TutorService:
             response_language=response_language,
         )
 
-        reader = self._memory_reader(conv)
-        history = await self._load_history(conv.id, extended=reader is not None)
+        history = await self._load_history(conv.id, extended=bool(self._subject(conv)))
+        reader = self._memory_reader(conv, history)
 
         llm = LLMClient.from_config(resolved)
         try:
@@ -465,13 +500,16 @@ class TutorService:
         from infrastructure.external.llm_client import ChatMessage
 
         fallback = "抱歉，AI 暂时无法响应，请稍后再试。"
-        stmt = select(Message.role, Message.content).where(Message.conversation_id == conversation_id)
+        stmt = select(Message.role, Message.content, Message.turn_seq).where(Message.conversation_id == conversation_id)
         if extended:
             stmt = stmt.join(Conversation).where(
                 Conversation.student_id == self.student_id, Conversation.deleted_at.is_(None),
             )
         else:
             stmt = stmt.where((Message.role != "assistant") | (Message.content != fallback))
+        if extended:
+            stmt = stmt.order_by(Message.turn_seq.desc().nulls_last(),
+                                 case((Message.turn_seq.is_not(None) & (Message.role == "assistant"), 0), else_=1))
         result = await self.db.execute(stmt.order_by(
             Message.created_at.desc(), Message.id.desc()
         ).limit(40 if extended else 20))
@@ -481,7 +519,12 @@ class TutorService:
             pairs = []
             remaining = 12000
             for answer, question in zip(messages, messages[1:]):
-                if answer.role != "assistant" or question.role != "user" or answer.content == fallback:
+                if (answer.role != "assistant" or question.role != "user" or answer.content == fallback
+                        or answer.turn_seq != question.turn_seq):
+                    continue
+                # Never replay an old preference request (or a model's promise to
+                # remember it) as a substitute for a currently confirmed setting.
+                if preference(question.content):
                     continue
                 cost = len(question.content) + len(answer.content)
                 if cost > remaining and len(pairs) >= 4:
@@ -492,7 +535,7 @@ class TutorService:
         messages.reverse()  # 时间正序
 
         return [
-            ChatMessage(role=msg.role, content=msg.content)
+            ChatMessage(role=msg.role, content=msg.content, turn_seq=msg.turn_seq)
             for msg in messages
             if msg.role in ("user", "assistant")
         ]
@@ -530,6 +573,7 @@ class TutorService:
 
     async def send_and_reply_stream(
         self, conversation_id: str, content: str, role: str = "user", *, admin: bool = False, claim=None,
+        input_source: str = "text",
     ):
         import json
 
@@ -539,15 +583,21 @@ class TutorService:
         from shared.logging import report_trace_event
 
         conv = await self.require_active(conversation_id)
-        reader = self._memory_reader(conv)
-        history = await self._load_history(conv.id, extended=reader is not None)
+        subject = self._subject(conv)
+        epoch = await capture_epoch(self.db, self.student_id) if subject else None
         llm = None
+        model_name = None
         full_content = []
         token_count = 0
         try:
-            resolved = await ModelConfigService(self.db, get_settings()).resolve_model("tutor_chat")
-            llm = LLMClient.from_config(resolved)
-            progress = await self._pilot_reply(conv, content, resolved, llm)
+            progress = await self._local_review(conv, content)
+            if progress is None:
+                history = await self._load_history(conv.id, extended=bool(subject))
+                reader = self._memory_reader(conv, history)
+                resolved = await ModelConfigService(self.db, get_settings()).resolve_model("tutor_chat")
+                model_name = resolved.model_name
+                llm = LLMClient.from_config(resolved)
+                progress = await self._pilot_reply(conv, content, resolved, llm)
             if progress is not None:
                 full_content.append(progress)
                 token_count = None
@@ -587,13 +637,12 @@ class TutorService:
 
         # Only persist complete turns. The current input is appended once by LLMClient.
         question = Message(id=str(generate_uuid7()), conversation_id=conversation_id,
-                           role="user", content=content)
+                           role="user", content=content, metadata_={"input_source": input_source})
         answer = Message(id=str(generate_uuid7()), conversation_id=conversation_id,
                          role="assistant", content="".join(full_content),
-                         token_count=token_count, model_name=resolved.model_name)
+                         token_count=token_count, model_name=model_name)
         try:
-            await self._record_turn(conversation_id, content)
-            self.db.add_all([question, answer])
+            await self._publish_pair(question, answer, subject, epoch)
             if claim:
                 await claim.complete(self.db, question, answer)
             await self.db.commit()

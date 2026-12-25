@@ -27,7 +27,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 ## 对话协议
 
-升级依赖并备份数据库后运行 `alembic upgrade head`（版本 `f42a9bcde104`），再启动新后端并发布前端。不要先发布依赖幂等回放的客户端。
+升级依赖并备份数据库后运行 `alembic upgrade head`（版本 `c71f04e8b812`），再启动新后端并发布前端。迁移会扫描 messages，按 (created_at, id) 为严格交替、完整的旧会话补轮次；其他旧会话保留空编号。安排维护窗口，暂停消息写入，避免新旧后端混写。生产回退先停开关并保留新表；降级数据库会删除来源关联的偏好、摘要和候选。
 旧配置默认 `chat_completions`、上游流式开启、超时 60 秒、最大重试 2 次。
 回退应用保留新增表。降级到 `d2c3b571e830` 会删除工具验证和运行记录，仅用于可丢弃的测试库。
 
@@ -57,6 +57,14 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 [学生接口](interfaces/api/app/memory.py) 前缀 `/api/v1/app/tutor/memory`：GET 读取本人设置、选项与条目；GET `/subjects` 只返回可选学科。PATCH/PUT `/settings` 设置开关，POST 新增，PATCH/PUT `/{id}` 更正，DELETE `/{id}` 或 DELETE 根路径删除。写请求携带最新 `epoch`（删除放在查询参数），更正另传 `version`；409 后重新获取并由本人确认，不能自动覆盖。
 
 [召回服务](application/services/student_memory.py) 只把固定选项作为用户上下文，每次模型请求重新查询，超时 150 ms 或出错跳过。Trace 事件 `tutor_memory_recall` 仅带数量和耗时；`tutor_memory_skipped`、`tutor_memory_storage_failed`、`tutor_memory_cleanup_failed` 仅带异常类型。测试使用独立迁移后的 PostgreSQL，设置 `ZQ_TEST_DATABASE_URL` 后运行 `pytest -q tests/test_agent_access.py tests/test_model_protocol.py`。
+
+### 学科对话与记忆建议
+
+- [消息保存](application/services/tutor_service.py) 在会话行上递增轮次。同学科上下文**仅限同一会话**，不把其他聊天拼入历史。启用学习记忆后，[本地规则](agent_runtime/memory_rules.py)只记录白名单主题、学生表述的状态和轮次，不保存摘要原文。仅补充滑出历史窗口的主题。测试：在数学会话说“通分我还没懂”，继续超过 20 轮，再检查模型请求；新会话不带该摘要。
+- 仅在新客户端发布后给测试账号额外开启 `AGENT_MEMORY_EXTRACT_ENABLED=true`，重启服务，学生再打开「从聊天中建议偏好」。试发“以后先给提示”，在聊天或个人页确认，随后换端检查。只处理新学科文字消息，不处理录音、带 `input_source=transcript` 的 H5 转写或历史重放。旧 H5 不标记转写来源，测试时请强制刷新。
+- PUT `/suggestions` 接收 enabled、epoch，POST `/candidates/{id}` 接收 accept、epoch。候选只保留 7 天，同学科同字段只留最新一条，不能直接参与召回。忽略、冲突替换、手动更正、删除来源会话、清空和停用均需回归；关闭建议不删除已确认项。删除来源会话使对应确认项失效；主动在设置更正后改为独立手动来源。
+- 同时通过只读任务与学习记忆两组服务开关和名单后，在数学对话问“今晚该复习什么？”。[本地复习建议](application/services/review_coach.py) 统计本学科非过期状态的自主任务和已发布且本人有进度的任务。关闭个人偏好后仍可问任务，但不再使用偏好。没有对应学科记录时提示补充章节，不根据自报分数诊断。Trace 运行类型 `review_plan`，模型调用次数 0。
+- [投影逻辑](application/services/memory_turns.py) 与消息同事务，独立保存点内失败跳过，不异步重扫原文。排查 `memory_epoch_unavailable`、`tutor_memory_projection_skipped` 事件。摘要不是知识掌握记录。清空或关闭学习记忆时清除摘要，聊天消息保留。
 
 ## 重试与语音
 

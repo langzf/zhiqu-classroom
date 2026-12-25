@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from uuid import UUID
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -71,6 +71,7 @@ class MessageSend(BaseModel):
     """发送消息请求"""
 
     content: str = Field(..., min_length=1, max_length=5000, description="用户消息")
+    input_source: Literal["text", "transcript"] = "text"
 
 
 class MessageOut(OrmBase):

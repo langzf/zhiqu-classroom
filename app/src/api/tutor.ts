@@ -37,6 +37,7 @@ export async function sendMessageStream(
   onDone?: (fullText: string) => void,
   onError?: (err: Error) => void,
   requestKey?: string,
+  inputSource: 'text' | 'transcript' = 'text',
 ): Promise<void> {
   const baseURL = client.defaults.baseURL || '/api/v1';
 
@@ -58,7 +59,7 @@ export async function sendMessageStream(
     const response = await fetch(`${baseURL}/app/tutor/conversations/${convId}/messages`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, input_source: inputSource }),
     });
 
     if (!response.ok) {

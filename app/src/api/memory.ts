@@ -8,11 +8,19 @@ export interface MemoryItem {
   value: string;
   version: number;
   expires_at: string;
+  source?: 'chat' | 'settings';
+}
+
+export interface Candidate extends Omit<MemoryItem, 'version'> {
+  conversation_id: string;
 }
 
 export interface MemoryState {
   available: boolean;
   enabled: boolean;
+  suggestions: boolean;
+  extract_available: boolean;
+  candidates: Candidate[];
   epoch: number;
   subjects: Record<string, string>;
   fields: Record<string, { label: string; days: number; options: Record<string, string> }>;

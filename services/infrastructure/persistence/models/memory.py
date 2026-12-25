@@ -2,7 +2,7 @@
 from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, Index, String, UniqueConstraint
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, generate_uuid7
@@ -14,6 +14,7 @@ class MemorySettings(Base):
     student_id: Mapped[str] = mapped_column(UUID(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"),
                                             primary_key=True)
     enabled: Mapped[bool] = mapped_column(default=False)
+    suggestions: Mapped[bool] = mapped_column(server_default="false")
     epoch: Mapped[int] = mapped_column(default=0)
 
 
@@ -33,3 +34,31 @@ class StudentMemory(Base):
     version: Mapped[int]
     confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False), ForeignKey("messages.id", ondelete="CASCADE"))
+
+
+class MemoryCandidate(Base):
+    __tablename__ = "memory_candidates"
+    __table_args__ = (
+        UniqueConstraint("student_id", "subject", "key", name="uq_candidate_slot"),
+        Index("ix_candidate_expiry", "expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=generate_uuid7)
+    student_id: Mapped[str] = mapped_column(UUID(as_uuid=False),
+                                            ForeignKey("memory_settings.student_id", ondelete="CASCADE"))
+    source_id: Mapped[str] = mapped_column(UUID(as_uuid=False), ForeignKey("messages.id", ondelete="CASCADE"))
+    subject: Mapped[str] = mapped_column(String(16))
+    key: Mapped[str] = mapped_column(String(24))
+    value: Mapped[str] = mapped_column(String(32))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ConversationSummary(Base):
+    __tablename__ = "conversation_summaries"
+    conversation_id: Mapped[str] = mapped_column(UUID(as_uuid=False),
+        ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    memory_epoch: Mapped[int]
+    revision: Mapped[int]
+    covered_turn_seq: Mapped[int]
+    topics: Mapped[list] = mapped_column(JSONB)

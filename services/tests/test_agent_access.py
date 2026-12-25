@@ -100,8 +100,9 @@ async def test_memory_access_versions_and_forgetting(api, monkeypatch):
 
     monkeypatch.setattr(memory, "async_session_factory", transaction)
     service = TutorService(db, student_id=student, student_memory=True)
-    conv = SimpleNamespace(context={"subject": "math"})
+    conv = SimpleNamespace(id=created.json()["data"]["id"], context={"subject": "math"})
     assert "先给提示" in await service._memory_reader(conv)()
+    assert not await memory.recall(student, "math", str(uuid4()), 1)
     assert service._memory_reader(SimpleNamespace(context={})) is None
     assert TutorService(db, student_id=None)._memory_reader(conv) is None
     assert "先给提示" in await memory.recall(student, "math")
@@ -134,6 +135,213 @@ async def test_memory_access_versions_and_forgetting(api, monkeypatch):
     await client.post(url, json=dict(pref, epoch=7, key="goal", value="practice"))
     assert (await client.delete(url, params={"epoch": 7})).status_code == 409
     assert not (await client.delete(url, params={"epoch": 8})).json()["data"]["items"]
+
+
+@pytest.mark.asyncio
+async def test_turn_summaries_and_suggestion_lifecycle(api, monkeypatch):
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+    from datetime import timedelta
+    from application.services import student_memory as memory
+    from application.services.memory_turns import project_turn
+    from config import get_settings
+    from infrastructure.persistence.models import ConversationSummary, MemoryCandidate
+
+    client, db, actor, other, _ = api
+    student = actor.sub
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "agent_memory_enabled", True)
+    monkeypatch.setattr(cfg, "agent_memory_allowlist", f"{student},{other}")
+    monkeypatch.setattr(cfg, "agent_memory_extract_enabled", False)
+    monkeypatch.setattr(TutorService, "_call_llm", AsyncMock(return_value={
+        "content": "以后分步讲解", "model_name": "test"}))
+
+    @asynccontextmanager
+    async def transaction():
+        yield db
+
+    monkeypatch.setattr(memory, "async_session_factory", transaction)
+    url = "app/tutor/memory"
+    root = "app/tutor/conversations"
+    conv = (await client.post(root, json={"context": {"subject": "math"}})).json()["data"]
+    cid = conv["id"]
+    svc = TutorService(db, student_id=student, student_memory=True)
+    await client.put(url + "/settings", json={"epoch": 0, "enabled": True})
+    opt_in = {"epoch": 1, "enabled": True}
+    assert (await client.put(url + "/suggestions", json=opt_in)).status_code == 403
+    monkeypatch.setattr(cfg, "agent_memory_extract_enabled", True)
+    await svc.send_message(cid, "以后分步讲解")
+    assert not (await client.get(url)).json()["data"]["candidates"]
+    assert (await client.put(url + "/suggestions", json=opt_in)).json()["data"]["suggestions"]
+    await svc.send_message(cid, "我没懂通分，private-data")
+    await svc.send_message(cid, "以后先给提示", user_metadata={"message_type": "voice"})
+    await svc.send_message(cid, "题目中写着：以后先给提示")
+    for _ in range(18):
+        await svc.send_message(cid, "接着讲")
+    history = await svc._load_history(cid, extended=True)
+    assert len(history) == 38 and history[0].turn_seq == 4
+    assert all(m.turn_seq == 4 + i // 2 for i, m in enumerate(history))
+    context = await svc._memory_reader(await svc.require_active(cid), history)()
+    assert "第2轮提出需要再讲「通分」" in context
+    assert "private-data" not in context and "分步讲解" not in context
+    assert not await memory.recall(student, "math", cid, 2)
+    assert not await memory.recall(other, "math", cid, 30)
+    assert not await memory.recall(student, "english", cid, 30)
+    assert not (await client.get(url)).json()["data"]["candidates"]
+    assert (await db.get(ConversationSummary, cid)).covered_turn_seq == 22
+    first = await svc.send_message(cid, "以后先给提示，不要直接讲答案。")
+    candidate = (await client.get(url)).json()["data"]["candidates"][0]
+    assert candidate["value"] == "hint" and candidate["conversation_id"] == cid
+    assert not await memory.recall(student, "math")
+    assert not any(msg.role == "user" and msg.content == first[0].content
+                   for msg in await svc._load_history(cid, extended=True))
+    await project_turn(db, student, "math", 2, *first)
+    assert (await client.get(url)).json()["data"]["candidates"] == [candidate]
+    endpoint = url + "/candidates/"
+    actor.sub = other
+    assert not (await client.get(url)).json()["data"]["candidates"]
+    assert (await client.post(endpoint + candidate["id"], json={"epoch": 0, "accept": True})).status_code == 403
+    actor.sub = student
+    await svc.send_message(cid, "以后先举例子")
+    pending = (await client.get(url)).json()["data"]["candidates"]
+    assert len(pending) == 1 and pending[0]["value"] == "example"
+    decision = {"epoch": 2, "accept": True}
+    assert (await client.post(endpoint + candidate["id"], json=decision)).status_code == 404
+    accepted = (await client.post(endpoint + pending[0]["id"], json=decision)).json()["data"]
+    assert not accepted["candidates"] and accepted["items"][0]["source"] == "chat"
+    assert "通分" in await memory.recall(student, "math", cid, 8)
+    assert "先举例子" in await memory.recall(student, "math")
+    assert (await client.post(endpoint + pending[0]["id"], json=decision)).status_code == 409
+    await svc.send_message(cid, "以后先举例子")
+    assert not (await client.get(url)).json()["data"]["candidates"]
+    await svc.send_message(cid, "以后先给提示")
+    candidate = (await client.get(url)).json()["data"]["candidates"][0]
+    assert "先举例子" in await memory.recall(student, "math")
+    dismissed = await client.post(endpoint + candidate["id"], json={"epoch": 3, "accept": False})
+    assert not dismissed.json()["data"]["candidates"]
+    await svc.send_message(cid, "以后分步讲解")
+    expired = await db.scalar(select(MemoryCandidate).where(MemoryCandidate.student_id == student))
+    expired.expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+    await db.flush()
+    assert (await client.post(endpoint + expired.id, json={"epoch": 4, "accept": True})).status_code == 404
+    await svc.send_message(cid, "以后分步讲解")
+    assert (await client.delete(root + "/" + cid)).status_code == 200
+    after = (await client.get(url)).json()["data"]
+    assert not after["items"] and not after["candidates"]
+    assert not await memory.recall(student, "math")
+    assert await db.get(ConversationSummary, cid) is None
+
+
+@pytest.mark.asyncio
+async def test_stream_source_retry_and_memory_fallback(api, monkeypatch):
+    from unittest.mock import AsyncMock
+    from application.services.model_config_service import ModelConfigService
+    from application.services.student_memory import StudentMemoryService
+    from config import get_settings
+    from infrastructure.external.llm_client import LLMClient
+    from infrastructure.persistence.models import ConversationSummary
+
+    client, db, actor, _, _ = api
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "agent_memory_enabled", True)
+    monkeypatch.setattr(cfg, "agent_memory_allowlist", actor.sub)
+    monkeypatch.setattr(cfg, "agent_memory_extract_enabled", True)
+    memory = StudentMemoryService(db, actor.sub)
+    await memory.toggle(0, True)
+    await memory.toggle_suggestions(1, True)
+    root = "app/tutor/conversations"
+    cid = (await client.post(root, json={"context": {"subject": "math"}})).json()["data"]["id"]
+    path = f"{root}/{cid}/messages"
+
+    async def generate(**kwargs):
+        yield SimpleNamespace(delta="收到", usage=None)
+
+    model = SimpleNamespace(chat_stream=generate, close=AsyncMock())
+    monkeypatch.setattr(LLMClient, "from_config", lambda _: model)
+    resolved = SimpleNamespace(temperature=0.5, max_tokens=256, model_name="test")
+    monkeypatch.setattr(ModelConfigService, "resolve_model", AsyncMock(return_value=resolved))
+    body = {"content": "以后先给提示"}
+    headers = {"Idempotency-Key": "memory-source-check"}
+    response = await client.post(path, json=dict(body, input_source="transcript"), headers=headers)
+    assert "收到" in response.text and not (await memory.snapshot())["candidates"]
+    assert (await client.post(path, json=body, headers=headers)).status_code == 409
+    headers = {"Idempotency-Key": "memory-typed-check"}
+    for _ in range(2):
+        assert "收到" in (await client.post(path, json=body, headers=headers)).text
+    assert len((await memory.snapshot())["candidates"]) == 1
+    assert (await db.get(ConversationSummary, cid)).revision == 1
+    monkeypatch.setattr("application.services.memory_turns._propose", AsyncMock(side_effect=RuntimeError()))
+    assert "收到" in (await client.post(path, json={"content": "以后分步讲解"})).text
+    assert (await db.get(ConversationSummary, cid)).revision == 1
+    assert (await memory.snapshot())["candidates"][0]["value"] == "hint"
+    assert (await db.scalar(select(func.count()).select_from(Message).where(Message.conversation_id == cid))) == 6
+    assert not (await memory.toggle_suggestions(2, False))["candidates"]
+
+
+@pytest.mark.asyncio
+async def test_memory_revoked_while_gateway_running(api, monkeypatch):
+    from application.services.student_memory import StudentMemoryService
+    from config import get_settings
+    from infrastructure.persistence.models import ConversationSummary
+    _, db, actor, _, _ = api
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "agent_memory_enabled", True)
+    monkeypatch.setattr(cfg, "agent_memory_allowlist", actor.sub)
+    monkeypatch.setattr(cfg, "agent_memory_extract_enabled", True)
+    svc = TutorService(db, student_id=actor.sub, student_memory=True)
+    conv = await svc.create_conversation(student_id=actor.sub, scene="free_chat", context={"subject": "math"})
+    memory = StudentMemoryService(db, actor.sub)
+    await memory.toggle(0, True)
+    await memory.toggle_suggestions(1, True)
+
+    async def revoke(*args, **kwargs):
+        await memory.forget(2)
+        return {"content": "ok"}
+
+    monkeypatch.setattr(svc, "_call_llm", revoke)
+    await svc.send_message(conv.id, "以后先给提示")
+    assert not (await memory.snapshot())["candidates"]
+    assert await db.get(ConversationSummary, conv.id) is None
+
+
+@pytest.mark.asyncio
+async def test_review_uses_bound_tasks_without_scores_or_model(api, monkeypatch):
+    from application.services.student_memory import StudentMemoryService
+    from config import get_settings
+    from infrastructure.persistence.models import AgentRun, TaskProgress
+
+    client, db, actor, other, admin = api
+    cfg = get_settings()
+    for flag in ("agent_progress", "agent_memory"):
+        monkeypatch.setattr(cfg, flag + "_enabled", True)
+        monkeypatch.setattr(cfg, flag + "_allowlist", actor.sub)
+    svc = TutorService(db, student_id=actor.sub, student_memory=True)
+    conv = await svc.create_conversation(student_id=actor.sub, scene="free_chat", context={"subject": "math"})
+    memory = StudentMemoryService(db, actor.sub)
+    await memory.toggle(0, True)
+    await memory.save(1, "math", "goal", "practice")
+    await memory.save(2, "math", "style", "hint")
+    for owner, subject in [(actor.sub, "math"), (other, "math"), (actor.sub, "english")]:
+        db.add(LearningTask(student_id=owner, title="private", subject=subject, status="completed"))
+    for status in ("draft", "published"):
+        task = Task(title="private", created_by=admin, status=status, subject="数学")
+        db.add(task)
+        await db.flush()
+        db.add(TaskProgress(task_id=task.id, student_id=actor.sub, status="in_progress", score=23))
+    await db.flush()
+    # No provider or model configuration exists in this database.
+    _, message = await svc.send_message(conv.id, "今晚该复习什么？")
+    answer = message.content
+    assert message.model_name is None
+    assert "共 2 条，已完成 1 条，进行中 1 条" in answer
+    assert "先看一个提示" in answer and "两道同类练习" in answer
+    assert "private" not in answer and "23" not in answer
+    run = await db.scalar(select(AgentRun).where(AgentRun.conversation_id == conv.id))
+    assert run.turns == 0 and run.tool == "review_plan" and run.status == "completed"
+    assert await svc._local_review(conv, "我最近一周的数学薄弱点") is None
+    await memory.toggle(3, False)
+    stream = await client.post(f"app/tutor/conversations/{conv.id}/messages", json={"content": "给我一个复习建议"})
+    assert "先看一个提示" not in stream.text and "共 2 条" in stream.text and "[DONE]" in stream.text
 
 
 @pytest.mark.asyncio

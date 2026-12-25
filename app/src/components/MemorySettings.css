@@ -1,4 +1,7 @@
 .memory-settings { margin-bottom: var(--spacing-lg); }
+.memory-suggestion { border-left: 3px solid var(--color-primary); padding: 8px 12px; line-height: 1.7; background: white; font-size: 14px; }
+.memory-suggestion .memory-row button:last-child { color: var(--color-primary); font-weight: 600; }
+.memory-suggestion .memory-row button:first-of-type { color: var(--color-text-secondary); }
 .memory-row {
   display: flex;
   align-items: center;

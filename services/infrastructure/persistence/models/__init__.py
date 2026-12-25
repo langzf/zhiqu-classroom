@@ -6,7 +6,7 @@ from infrastructure.persistence.models.base import Base, TimestampMixin, SoftDel
 
 # ── tutor ──
 from infrastructure.persistence.models.tutor import Conversation, Message
-from infrastructure.persistence.models.memory import MemorySettings, StudentMemory
+from infrastructure.persistence.models.memory import ConversationSummary, MemoryCandidate, MemorySettings, StudentMemory
 
 # ── content ──
 from infrastructure.persistence.models.content import (
@@ -56,6 +56,8 @@ __all__ = [
     # tutor
     "Conversation",
     "MemorySettings",
+    "MemoryCandidate",
+    "ConversationSummary",
     "StudentMemory",
     "Message",
     # content

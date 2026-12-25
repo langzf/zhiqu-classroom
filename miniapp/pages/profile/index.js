@@ -48,7 +48,7 @@ Page({
     this.setData(memoryView(this.data.memory, subject.id));
   },
 
-  async changeMemory(title, content, method, suffix, data) {
+  async changeMemory(title, content, method, suffix, data, switchField) {
     if (this.data.memoryBusy) return;
     const ticket = this.memoryTicket;
     const current = this.data.memory;
@@ -65,8 +65,8 @@ Page({
       await this.loadMemory();
     } finally {
       this.setData({ memoryBusy: false });
-      if (ticket === this.memoryTicket && this.data.memory === current) {
-        this.setData({ 'memory.enabled': current.enabled });
+      if (switchField && ticket === this.memoryTicket && this.data.memory === current) {
+        this.setData({ ['memory.' + switchField]: current[switchField] });
       }
     }
   },
@@ -75,9 +75,25 @@ Page({
     const enabled = !!event.detail.value;
     this.setData({ 'memory.enabled': !enabled });
     return this.changeMemory(enabled ? '开启学习记忆' : '关闭学习记忆',
-      enabled ? '允许助教在同一账号、同一学科的对话中使用你确认的偏好？讲解偏好保留90天，近期目标保留30天。'
-        : '暂停使用并停止新增。已保存的偏好保留至到期，也可以单独清空。',
-      'PUT', '/settings', { enabled, epoch: this.data.memory.epoch });
+      enabled ? '同账号同学科可使用你确认的偏好。讲解偏好保留90天，近期目标30天。文字对话的主题摘要仅用于当前会话，删除会话或关闭学习记忆后清除。'
+        : '清除摘要和待确认项，已保存的偏好暂停使用、保留至到期，也可以单独清空。',
+      'PUT', '/settings', { enabled, epoch: this.data.memory.epoch }, 'enabled');
+  },
+
+  toggleSuggestions(event) {
+    const enabled = !!event.detail.value;
+    this.setData({ 'memory.suggestions': !enabled });
+    return this.changeMemory(enabled ? '开启偏好建议' : '停止偏好建议',
+      enabled ? '仅从今后的学科文字对话识别明确偏好，待确认项保留7天，确认后才会使用。'
+        : '停止建议并清除待确认项，已确认的偏好不受影响。',
+      'PUT', '/suggestions', { enabled, epoch: this.data.memory.epoch }, 'suggestions');
+  },
+
+  decide(event) {
+    const item = this.data.proposals[event.currentTarget.dataset.index];
+    const accept = event.currentTarget.dataset.action === 'accept';
+    return this.changeMemory(item.title, accept ? item.text : '忽略这条建议？', 'POST',
+      '/candidates/' + item.id, { epoch: item.epoch, accept });
   },
 
   selectPreference(event) {

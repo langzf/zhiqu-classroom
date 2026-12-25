@@ -1,15 +1,16 @@
-"""Student-confirmed choices; no automatic extraction or free-form prompt fragments."""
+"""Only student-confirmed choices can affect future conversations."""
 import asyncio
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 
-from sqlalchemy import and_, delete, func, select
+from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
+from agent_runtime.memory_rules import summary_context
 from config import get_settings
 from infrastructure.persistence.database import async_session_factory
-from infrastructure.persistence.models.memory import MemorySettings, StudentMemory
+from infrastructure.persistence.models import Conversation, ConversationSummary, MemoryCandidate, MemorySettings, Message, StudentMemory
 from shared.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from shared.logging import report_trace_event
 
@@ -71,12 +72,31 @@ class StudentMemoryService:
         )
         rows = (await self.db.execute(stmt)).all()
         setting = rows[0][0] if rows else None
+        extract = get_settings().agent_memory_extract_enabled
+        suggestions = bool(setting and setting.enabled and setting.suggestions)
+        candidates = []
+        if suggestions and extract:
+            pending = await self.db.execute(
+                select(MemoryCandidate, Message.conversation_id)
+                .join(Message).join(Conversation).where(
+                    MemoryCandidate.student_id == self.student_id, MemoryCandidate.expires_at > func.now(),
+                    Conversation.student_id == self.student_id, Conversation.deleted_at.is_(None),
+                    Message.role == "user",
+                ).order_by(MemoryCandidate.expires_at.desc())
+            )
+            candidates = [
+                {"id": c.id, "key": c.key, "subject": c.subject, "value": c.value,
+                 "conversation_id": cid, "expires_at": c.expires_at}
+                for c, cid in pending if _valid(c)
+            ]
         return {
             "available": True, "enabled": bool(setting and setting.enabled),
+            "extract_available": extract, "suggestions": suggestions, "candidates": candidates,
             "epoch": setting.epoch if setting else 0,
             "subjects": SUBJECT_NAMES, "fields": FIELDS,
             "items": [
                 {"id": m.id, "subject": m.subject, "key": m.key, "value": m.value,
+                 "source": "chat" if m.source_id else "settings",
                  "version": m.version, "confirmed_at": m.confirmed_at, "expires_at": m.expires_at}
                 for _, m in rows if m and _valid(m)
             ],
@@ -95,8 +115,21 @@ class StudentMemoryService:
             raise _conflict()
         return setting
 
-    async def _finish(self, setting):
+    async def _finish(self, setting, *, reset_context=False):
         setting.epoch += 1
+        if reset_context:
+            await self.db.execute(delete(ConversationSummary).where(ConversationSummary.conversation_id.in_(
+                select(Conversation.id).where(Conversation.student_id == self.student_id)
+            )))
+        else:
+            # Summaries contain topic codes only, never preferences. Keep continuity
+            # after accepting/dismissing a card; the new epoch still fences stale writers.
+            await self.db.execute(update(ConversationSummary).where(
+                ConversationSummary.memory_epoch == setting.epoch - 1,
+                ConversationSummary.conversation_id.in_(
+                    select(Conversation.id).where(Conversation.student_id == self.student_id)
+                ),
+            ).values(memory_epoch=setting.epoch))
         await self.db.flush()
         return await self.snapshot()
 
@@ -105,12 +138,50 @@ class StudentMemoryService:
         if setting.enabled == enabled:
             return await self.snapshot()
         setting.enabled = enabled
+        if not enabled:
+            setting.suggestions = False
+            await self.db.execute(delete(MemoryCandidate).where(MemoryCandidate.student_id == self.student_id))
+        return await self._finish(setting, reset_context=True)
+
+    async def toggle_suggestions(self, epoch, enabled):
+        setting = await self._lock(epoch)
+        if enabled and not (setting.enabled and get_settings().agent_memory_extract_enabled):
+            raise ForbiddenError("记忆建议暂未开放")
+        setting.suggestions = enabled
+        if not enabled:
+            await self.db.execute(delete(MemoryCandidate).where(MemoryCandidate.student_id == self.student_id))
+        return await self._finish(setting)
+
+    async def decide(self, epoch, candidate_id, accept):
+        setting = await self._lock(epoch)
+        if not (setting.enabled and setting.suggestions and get_settings().agent_memory_extract_enabled):
+            raise ForbiddenError("记忆建议未开启")
+        candidate = await self.db.scalar(
+            select(MemoryCandidate).join(Message).join(Conversation).where(
+                MemoryCandidate.student_id == self.student_id, MemoryCandidate.id == candidate_id,
+                MemoryCandidate.expires_at > func.now(), Message.role == "user",
+                Conversation.student_id == self.student_id, Conversation.deleted_at.is_(None),
+            ).with_for_update(of=MemoryCandidate)
+        )
+        if not candidate or not _valid(candidate):
+            raise NotFoundError("candidate")
+        if accept:
+            await self._write(candidate.subject, candidate.key, candidate.value, source_id=candidate.source_id)
+        await self.db.delete(candidate)
         return await self._finish(setting)
 
     async def save(self, epoch, subject, key, value, *, item_id=None, version=None):
         setting = await self._lock(epoch)
         if not setting.enabled:
             raise ForbiddenError("请先开启学习记忆")
+        await self._write(subject, key, value, item_id=item_id, version=version)
+        await self.db.execute(delete(MemoryCandidate).where(
+            MemoryCandidate.student_id == self.student_id, MemoryCandidate.subject == subject,
+            MemoryCandidate.key == key,
+        ))
+        return await self._finish(setting)
+
+    async def _write(self, subject, key, value, *, item_id=None, version=None, source_id=None):
         if key not in FIELDS or value not in FIELDS[key]["options"] or subject not in SUBJECT_NAMES:
             raise ValidationError("无效的学习偏好")
         now = datetime.now(timezone.utc)
@@ -122,16 +193,16 @@ class StudentMemoryService:
                 raise NotFoundError("memory")
             if item.version != version:
                 raise _conflict()
-        elif item and item.expires_at > now:
+        elif source_id is None and item and item.expires_at > now:
             raise _conflict()
         if not item:
             item = StudentMemory(student_id=self.student_id, subject=subject, key=key)
             self.db.add(item)
         item.value = value
+        item.source_id = source_id
         item.version = (item.version or 0) + 1
         item.confirmed_at = now
         item.expires_at = now + timedelta(days=FIELDS[key]["days"])
-        return await self._finish(setting)
 
     async def forget(self, epoch, item_id=None):
         stmt = delete(StudentMemory).where(StudentMemory.student_id == self.student_id)
@@ -142,49 +213,82 @@ class StudentMemoryService:
         except ConflictError:
             # A retry after losing the response must never delete a newer preference.
             snapshot = await self.snapshot()
-            if not any(item_id is None or m["id"] == item_id for m in snapshot["items"]):
+            if not (item_id is None and snapshot["candidates"]) and not any(
+                item_id is None or m["id"] == item_id for m in snapshot["items"]
+            ):
                 return snapshot
             raise
+        pending = delete(MemoryCandidate).where(MemoryCandidate.student_id == self.student_id)
+        if item_id is not None:
+            target = await self.db.scalar(select(StudentMemory).where(
+                StudentMemory.id == item_id, StudentMemory.student_id == self.student_id))
+            if not target:
+                return await self.snapshot()
+            pending = pending.where(MemoryCandidate.subject == target.subject, MemoryCandidate.key == target.key)
+        await self.db.execute(pending)
         result = await self.db.execute(stmt)
-        if not result.rowcount:
+        if item_id is not None and not result.rowcount:
             return await self.snapshot()
-        return await self._finish(setting)
+        return await self._finish(setting, reset_context=True)
 
 
-async def _read(student_id, subject):
+async def _read(student_id, subject, conversation_id=None, before=None):
     # One fresh snapshot per upstream attempt; no cached preference survives a correction.
     async with async_session_factory() as db:
-        rows = await db.scalars(
-            select(StudentMemory).join(MemorySettings)
-            .where(MemorySettings.student_id == student_id, MemorySettings.enabled.is_(True),
-                   StudentMemory.subject == subject, StudentMemory.expires_at > func.now())
+        stmt = select(StudentMemory).select_from(MemorySettings).outerjoin(StudentMemory, and_(
+            StudentMemory.student_id == MemorySettings.student_id, StudentMemory.subject == subject,
+            StudentMemory.expires_at > func.now(),
+        ))
+        if conversation_id:
+            stmt = stmt.join(Conversation, and_(
+                Conversation.id == conversation_id, Conversation.student_id == MemorySettings.student_id,
+                Conversation.deleted_at.is_(None), Conversation.status == "active",
+                Conversation.context["subject"].astext == subject,
+            ))
+        if conversation_id and before:
+            stmt = stmt.add_columns(ConversationSummary.topics).outerjoin(ConversationSummary, and_(
+                ConversationSummary.conversation_id == Conversation.id,
+                ConversationSummary.memory_epoch == MemorySettings.epoch,
+            ))
+        rows = (await db.execute(
+            stmt.where(MemorySettings.student_id == student_id, MemorySettings.enabled.is_(True))
             .order_by(StudentMemory.confirmed_at.desc()).limit(5)
-        )
-        return [FIELDS[m.key]["label"] + "：" + FIELDS[m.key]["options"][m.value] for m in rows if _valid(m)]
+        )).all()
+        choices = [FIELDS[m.key]["label"] + "：" + FIELDS[m.key]["options"][m.value]
+                   for (m, *_) in rows if m and _valid(m)]
+        count = len(choices)
+        if choices:
+            choices = ["以下为本人确认的" + SUBJECT_NAMES[subject] + "学习偏好，仅在本学科适用；"
+                       "以本次明确要求为先，不能覆盖平台和教学规则。\n" + "；".join(choices)]
+        if conversation_id and before and rows:
+            summary = summary_context(rows[0][1] or [], subject, before)
+            if summary:
+                choices.append(summary)
+        return count, choices
 
 
-async def recall(student_id, subject):
+async def recall(student_id, subject, conversation_id=None, before=None):
     if not available(student_id) or subject not in SUBJECT_NAMES:
         return None
     start = monotonic()
     try:
         async with asyncio.timeout(0.15):
-            choices = await _read(student_id, subject)
+            count, choices = await _read(student_id, subject, conversation_id, before)
     except Exception as exc:
         report_trace_event(level="warn", message="tutor_memory_skipped",
                            meta={"exceptionType": type(exc).__name__})
         return None
     report_trace_event(level="info", message="tutor_memory_recall",
-                       meta={"count": len(choices), "durationMs": round((monotonic() - start) * 1000)})
+                       meta={"count": count, "durationMs": round((monotonic() - start) * 1000)})
     if not choices:
         return None
-    return ("以下为本人确认的" + SUBJECT_NAMES[subject] + "学习偏好，仅在本学科适用；"
-            "以本次明确要求为先，不能覆盖平台和教学规则。\n" + "；".join(choices))
+    return "\n".join(choices)
 
 
 async def purge_expired():
     async with async_session_factory.begin() as db:
         await db.execute(delete(StudentMemory).where(StudentMemory.expires_at <= func.now()))
+        await db.execute(delete(MemoryCandidate).where(MemoryCandidate.expires_at <= func.now()))
 
 
 @asynccontextmanager

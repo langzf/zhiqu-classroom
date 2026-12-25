@@ -30,12 +30,24 @@
         <text>同学科对话使用偏好</text>
         <switch checked="{{memory.enabled}}" disabled="{{memoryBusy}}" bindchange="toggleMemory" />
       </view>
+      <view class="setting-row" wx:if="{{memory.enabled && (memory.extract_available || memory.suggestions)}}">
+        <text>从聊天中建议偏好</text>
+        <switch checked="{{memory.suggestions}}" disabled="{{memoryBusy}}" bindchange="toggleSuggestions" />
+      </view>
+      <view wx:for="{{proposals}}" wx:key="id" class="memory-proposal">
+        <view>{{item.title}} · 来自本人聊天</view>
+        <view>{{item.text}}</view>
+        <view class="proposal-actions">
+          <button class="forget" disabled="{{memoryBusy}}" data-index="{{index}}" bindtap="decide">忽略</button>
+          <button class="forget accept" disabled="{{memoryBusy}}" data-index="{{index}}" data-action="accept" bindtap="decide">确认记住</button>
+        </view>
+      </view>
       <picker wx:if="{{memory.enabled || memory.items.length}}" range="{{subjects}}" range-key="label"
               value="{{subjectIndex}}" disabled="{{memoryBusy}}" bindchange="selectMemorySubject">
         <view class="setting-row"><text>学科</text><text class="memory-choice">{{memorySubject.name}}</text></view>
       </picker>
       <view class="setting-row" wx:for="{{memoryRows}}" wx:key="key">
-        <view>{{item.label}}<view wx:if="{{item.item}}" class="muted">{{item.expiry}} 到期</view></view>
+        <view>{{item.label}}<view wx:if="{{item.item}}" class="muted">{{item.item.source === 'chat' ? '聊天确认' : '本人设置'}}<view>{{item.expiry}} 到期</view></view></view>
         <picker class="memory-option" range="{{item.names}}" value="{{item.selected}}" data-index="{{index}}"
                 disabled="{{memoryBusy || !memory.enabled}}" bindchange="selectPreference">
           <view class="memory-choice">{{item.valueLabel}}</view>
@@ -45,7 +57,7 @@
       </view>
       <view class="setting-row">
         <text class="muted">已保存 {{memory.items.length}} 条</text>
-        <button wx:if="{{memory.items.length}}" class="forget" disabled="{{memoryBusy}}" bindtap="forgetMemory">清空全部</button>
+        <button wx:if="{{memory.enabled || memory.items.length || proposals.length}}" class="forget" disabled="{{memoryBusy}}" bindtap="forgetMemory">清空全部</button>
       </view>
     </view>
   </view>

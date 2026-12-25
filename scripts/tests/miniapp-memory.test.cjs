@@ -65,6 +65,26 @@ test('preferences require confirmation and corrections use the current subject, 
   assert.ok(sent.at(-1).url.endsWith('/memory/a?epoch=4'));
 });
 
+test('a proposed replacement displays the old value and sends only the decision and epoch', async () => {
+  state = {
+    available: true, enabled: true, suggestions: true, extract_available: true, epoch: 5,
+    subjects: { math: '数学' },
+    fields: { style: { label: '讲解方式', days: 90, options: { hint: '先给提示', steps: '分步讲解' } } },
+    items: [{ id: 'old', key: 'style', value: 'hint', subject: 'math' }],
+    candidates: [{ id: 'new', key: 'style', value: 'steps', subject: 'math', conversation_id: 'conv' }]
+  };
+  confirm = true;
+  await profile.loadMemory();
+  const item = profile.data.proposals[0];
+  assert.equal(item.conversationId, 'conv');
+  assert.match(item.text, /分步讲解.*替换.*先给提示/);
+  await profile.decide({ currentTarget: { dataset: { index: 0, action: 'accept' } } });
+  assert.deepEqual(sent.at(-1).data, { epoch: 5, accept: true });
+  assert.ok(sent.at(-1).url.endsWith('/memory/candidates/new'));
+  await profile.decide({ currentTarget: { dataset: { index: 0 } } });
+  assert.deepEqual(sent.at(-1).data, { epoch: 5, accept: false });
+});
+
 test('chat fetches only subject names and sends no preferences or owner ID', async () => {
   state = { enabled: true, subjects: { math: '数学' } };
   chat.onShow();

@@ -46,6 +46,9 @@
   font-size: 26rpx;
 }
 .forget::after { border: none; }
+.memory-proposal { padding: 24rpx 0 0; font-size: 28rpx; line-height: 1.6; }
+.proposal-actions { display: flex; justify-content: flex-end; border-bottom: 1rpx solid #edf0f7; }
+.proposal-actions .accept { color: #245ac5; font-weight: 600; }
 
 .logout-btn {
   height: 88rpx;

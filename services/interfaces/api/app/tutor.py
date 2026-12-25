@@ -200,14 +200,15 @@ async def send_message(
     user: CurrentUser, svc: TutorSvc,
     request_key: RequestKey = None,
 ):
-    claim, pair = await _claim(svc, conv_id, request_key, "text", body.content.encode())
+    claim, pair = await _claim(svc, conv_id, request_key, body.input_source, body.content.encode())
     if pair:
         payload = json.dumps({"content": pair[1].content}, ensure_ascii=False)
         return Response(f"data: {payload}\n\ndata: [DONE]\n\n", media_type="text/event-stream")
 
     async def stream():
         async with _guard(svc.db, claim):
-            async for part in svc.send_and_reply_stream(str(conv_id), body.content, role="student", claim=claim):
+            async for part in svc.send_and_reply_stream(str(conv_id), body.content, role="student", claim=claim,
+                                                        input_source=body.input_source):
                 yield part
 
     return StreamingResponse(stream(), media_type="text/event-stream")
@@ -219,13 +220,13 @@ async def send_message_sync(
     user: CurrentUser, svc: TutorSvc, voice_svc: VoiceSvc,
     request_key: RequestKey = None,
 ):
-    claim, pair = await _claim(svc, conv_id, request_key, "text", body.content.encode())
+    claim, pair = await _claim(svc, conv_id, request_key, body.input_source, body.content.encode())
     if pair:
         return _pair(*pair)
     async with _guard(svc.db, claim):
         question, answer = await svc.send_and_reply(
             conversation_id=str(conv_id), content=body.content, role="student",
-            user_metadata={"message_type": "text"},
+            user_metadata={"message_type": "text", "input_source": body.input_source},
         )
         await _cache_assistant_tts(answer, user.sub, voice_svc)
         if claim:

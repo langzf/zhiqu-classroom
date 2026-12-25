@@ -6,6 +6,7 @@ const {
   sendVoiceMessage
 } = require('../../utils/request');
 const { requireAuth } = require('../../utils/auth');
+const { memoryRequest, proposals } = require('../../utils/memory');
 const { createTraceContext, reportTraceLog } = require('../../utils/trace');
 
 const recorder = wx.getRecorderManager();
@@ -194,6 +195,7 @@ Page({
         .concat(result.user_message, result.assistant_message);
       this.setData({ messages: nextMessages }, this.scrollToBottom);
       this.maybeAutoPlay(result.assistant_message);
+      if (/以后|今后|记住|近期目标/.test(text)) void this.offerPreference();
     } catch (err) {
       wx.showToast({ title: err.message || '发送失败', icon: 'none' });
       this.setData({
@@ -202,6 +204,22 @@ Page({
       }, this.scrollToBottom);
     } finally {
       this.setData({ sending: false });
+    }
+  },
+
+  async offerPreference() {
+    try {
+      const state = await memoryRequest();
+      const item = proposals(state).find(c => c.conversationId === this.data.id);
+      if (!item || this.closed || this.data.recording || this.data.sending) return;
+      const answer = await wx.showModal({
+        title: item.title, content: item.text, confirmText: '记住', cancelText: '稍后'
+      });
+      if (!answer.confirm || this.closed) return;
+      await memoryRequest('POST', '/candidates/' + item.id, { epoch: item.epoch, accept: true });
+      wx.showToast({ title: '已记住', icon: 'success' });
+    } catch {
+      wx.showToast({ title: '请在学习记忆中确认', icon: 'none' });
     }
   },
 

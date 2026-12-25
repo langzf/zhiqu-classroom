@@ -5,6 +5,7 @@ import { getVoiceSetting, synthesizeSpeech, transcribeAudio } from '@/api/voice'
 import { createTraceContext, reportTraceLog } from '@/api/trace';
 import type { Conversation, Message } from '@zhiqu/shared';
 import { TutorReply } from '@zhiqu/shared/tutor-reply';
+import { MemorySettings } from '@/components/MemorySettings';
 import './ConversationPage.css';
 
 export function Component() {
@@ -14,6 +15,7 @@ export function Component() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [suggestionKey, setSuggestionKey] = useState('');
   const [loading, setLoading] = useState(true);
   const [streamingText, setStreamingText] = useState('');
   const [voiceProfileId, setVoiceProfileId] = useState<string | null>(null);
@@ -22,7 +24,8 @@ export function Component() {
   const [transcribing, setTranscribing] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const pendingSend = useRef<{ id: string; text: string; key: string } | null>(null);
+  const pendingSend = useRef<{ id: string; text: string; key: string; transcript: boolean } | null>(null);
+  const transcript = useRef(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const audioUrlRef = useRef<string | null>(null);
@@ -121,6 +124,7 @@ export function Component() {
         try {
           const result = await transcribeAudio(audio);
           if (result.text) {
+            transcript.current = true;
             setInput((prev) => `${prev}${prev ? ' ' : ''}${result.text}`);
           }
         } catch (err) {
@@ -141,10 +145,13 @@ export function Component() {
   async function handleSend() {
     if (!id || !input.trim() || sending) return;
     const text = input.trim();
-    if (pendingSend.current?.id !== id || pendingSend.current.text !== text) {
-      pendingSend.current = { id, text, key: createTraceContext().traceId };
+    if (pendingSend.current?.id !== id || pendingSend.current.text !== text ||
+        pendingSend.current.transcript !== transcript.current) {
+      pendingSend.current = { id, text, key: createTraceContext().traceId, transcript: transcript.current };
     }
     const requestKey = pendingSend.current.key;
+    const fromVoice = pendingSend.current.transcript;
+    setSuggestionKey('');
     setInput('');
     setSending(true);
     setStreamingText('');
@@ -167,6 +174,7 @@ export function Component() {
       },
       (fullText) => {
         pendingSend.current = null;
+        transcript.current = false;
         const aiMsg: Message = {
           id: `ai-${Date.now()}`,
           conversation_id: id,
@@ -176,6 +184,7 @@ export function Component() {
           created_at: new Date().toISOString(),
         };
         setMessages((prev) => [...prev, aiMsg]);
+        if (!fromVoice && /以后|今后|记住|近期目标/.test(text)) setSuggestionKey(requestKey);
         setStreamingText('');
         setSending(false);
         if (autoPlayVoice) {
@@ -189,6 +198,7 @@ export function Component() {
         setSending(false);
       },
       requestKey,
+      fromVoice ? 'transcript' : 'text',
     );
   }
 
@@ -235,6 +245,7 @@ export function Component() {
             <TutorReply text={streamingText} streaming />
           </div>
         )}
+        {id && suggestionKey && !sending && <MemorySettings key={suggestionKey} conversationId={id} />}
         <div ref={bottomRef} />
       </div>
 
@@ -250,12 +261,15 @@ export function Component() {
         </button>
         <input
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={e => {
+            if (!e.target.value) transcript.current = false;
+            setInput(e.target.value);
+          }}
           onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && handleSend()}
           placeholder={transcribing ? '正在识别语音...' : '输入你的问题...'}
-          disabled={sending}
+          disabled={sending || transcribing || recording}
         />
-        <button onClick={handleSend} disabled={sending || !input.trim()}>
+        <button onClick={handleSend} disabled={sending || transcribing || recording || !input.trim()}>
           {sending ? '...' : '发送'}
         </button>
       </div>
