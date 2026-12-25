@@ -4,6 +4,8 @@
 
 学习记忆试点：[我的 → 学习记忆](src/components/MemorySettings.tsx) 管理学科偏好、到期时间和近期目标；[新对话](src/pages/ChatPage.tsx) 默认为自由问答，选择学科才带入 `context.subject`。偏好仅保存在[服务端](../services/README.md)，不写入浏览器存储或聊天正文。
 
+学科会话无法在上下文预算内保留必要内容时，流式错误会提示缩短问题或新建对话，并恢复原输入。错误不作为 AI 回复保存。
+
 开启「从聊天中建议偏好」后，在[学科会话](src/pages/ConversationPage.tsx)输入“以后先给提示”。SSE 完成后可确认或忽略候选，尚未处理的条目也可在个人页查看。H5 转写使用 `input_source=transcript`，不生成候选。额外开关与旧客户端限制见服务端手册。
 
 AI 助教从 [tutor.ts](src/api/tutor.ts) 请求学生会话流，与管理端共用 [TutorStream](../packages/shared/src/utils/tutor-stream.ts)。只读试点由[服务端](../services/README.md)控制；H5 不传学生身份参数或工具指令。收到完整的 `[DONE]` 才结束回复。

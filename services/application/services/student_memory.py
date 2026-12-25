@@ -8,6 +8,7 @@ from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from agent_runtime.memory_rules import summary_context
+from application.services import session_summary
 from config import get_settings
 from infrastructure.persistence.database import async_session_factory
 from infrastructure.persistence.models import Conversation, ConversationSummary, MemoryCandidate, MemorySettings, Message, StudentMemory
@@ -232,7 +233,7 @@ class StudentMemoryService:
         return await self._finish(setting, reset_context=True)
 
 
-async def _read(student_id, subject, conversation_id=None, before=None):
+async def _read(student_id, subject, conversation_id=None, before=None, prepare=False):
     # One fresh snapshot per upstream attempt; no cached preference survives a correction.
     async with async_session_factory() as db:
         stmt = select(StudentMemory).select_from(MemorySettings).outerjoin(StudentMemory, and_(
@@ -246,7 +247,8 @@ async def _read(student_id, subject, conversation_id=None, before=None):
                 Conversation.context["subject"].astext == subject,
             ))
         if conversation_id and before:
-            stmt = stmt.add_columns(ConversationSummary.topics).outerjoin(ConversationSummary, and_(
+            stmt = stmt.add_columns(ConversationSummary.topics, ConversationSummary.focus,
+                                    MemorySettings.epoch).outerjoin(ConversationSummary, and_(
                 ConversationSummary.conversation_id == Conversation.id,
                 ConversationSummary.memory_epoch == MemorySettings.epoch,
             ))
@@ -261,19 +263,29 @@ async def _read(student_id, subject, conversation_id=None, before=None):
             choices = ["以下为本人确认的" + SUBJECT_NAMES[subject] + "学习偏好，仅在本学科适用；"
                        "以本次明确要求为先，不能覆盖平台和教学规则。\n" + "；".join(choices)]
         if conversation_id and before and rows:
-            summary = summary_context(rows[0][1] or [], subject, before)
+            _, topics, focus, epoch = rows[0]
+            groups = None
+            if get_settings().agent_summary_enabled and topics and len(topics) >= 2:
+                if focus:
+                    try:
+                        groups = session_summary.verified_groups(focus, len(topics))
+                    except ValueError:
+                        pass
+                elif prepare:
+                    session_summary.schedule(student_id, conversation_id, subject, epoch)
+            summary = summary_context(topics or [], subject, before, groups)
             if summary:
                 choices.append(summary)
         return count, choices
 
 
-async def recall(student_id, subject, conversation_id=None, before=None):
+async def recall(student_id, subject, conversation_id=None, before=None, prepare=False):
     if not available(student_id) or subject not in SUBJECT_NAMES:
         return None
     start = monotonic()
     try:
         async with asyncio.timeout(0.15):
-            count, choices = await _read(student_id, subject, conversation_id, before)
+            count, choices = await _read(student_id, subject, conversation_id, before, prepare)
     except Exception as exc:
         report_trace_event(level="warn", message="tutor_memory_skipped",
                            meta={"exceptionType": type(exc).__name__})
@@ -307,5 +319,6 @@ async def memory_lifespan(app):
         yield
     finally:
         task.cancel()
+        await session_summary.shutdown()
         with suppress(asyncio.CancelledError):
             await task

@@ -1,3 +1,11 @@
+.conversation-page .send-error {
+  padding: 8px 16px;
+  background: #fff2ed;
+  color: #953622;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
 .conversation-page {
   display: flex;
   flex-direction: column;

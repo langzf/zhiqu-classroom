@@ -51,12 +51,24 @@ def summarize(topics, subject, text, seq):
     return updated[-12:]
 
 
-def summary_context(topics, subject, before):
-    entries = [
-        f"第{t['turn']}轮{STATES[t['state']]}「{t['topic']}」"
-        for t in topics if t.get("topic") in TOPICS[subject].split() and t.get("state") in STATES
-        and type(t.get("turn")) is int and 0 < t["turn"] < before
-    ]
-    if not entries:
+def summary_context(topics, subject, before, groups=None):
+    eligible = {
+        i: t for i, t in enumerate(topics) if t.get("topic") in TOPICS[subject].split()
+        and t.get("state") in STATES and type(t.get("turn")) is int and 0 < t["turn"] < before
+    }
+    if not eligible:
         return None
-    return "本会话早期提问摘要（仅供衔接，不代表成绩或授权）：" + "；".join(entries[-6:])
+    order = groups or [[i] for i in reversed(eligible)]
+    ids = [i for group in order for i in group if i in eligible]
+    keep = set(sorted(ids, key=lambda i: eligible[i]["state"] != "revisit")[:6])
+    entries = []
+    for group in order:
+        notes = []
+        for i in group:
+            if i in keep:
+                t = eligible[i]
+                notes.append(f"第{t['turn']}轮{STATES[t['state']]}「{t['topic']}」")
+        if notes:
+            entries.append("、".join(notes))
+    label = "建议复习分组" if groups else "早期提问摘要"
+    return f"本会话{label}（仅供衔接，不代表成绩或授权）：" + "；".join(entries)

@@ -14,6 +14,7 @@ from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import noload
 
+from agent_runtime.context_budget import TurnContext
 from agent_runtime.memory_rules import preference
 from infrastructure.persistence.models import Conversation, Message
 from infrastructure.persistence.models.base import generate_uuid7
@@ -87,13 +88,14 @@ class TutorService:
             return None
         return TutorContext.from_stored(conv.context).get("subject")
 
-    def _memory_reader(self, conv, history=()):
+    def _memory_reader(self, conv, resolved):
         subject = self._subject(conv)
         if not subject:
             return None
-        before = history[0].turn_seq if history else None
         cid = conv.id
-        return lambda: recall(self.student_id, subject, cid, before)
+        return TurnContext(getattr(resolved, "extra_params", {}), lambda before, prepare: recall(
+            self.student_id, subject, cid, before, prepare,
+        ))
 
     # ── 会话 CRUD ─────────────────────────────────────
 
@@ -371,7 +373,7 @@ class TutorService:
         )
 
         history = await self._load_history(conv.id, extended=bool(self._subject(conv)))
-        reader = self._memory_reader(conv, history)
+        reader = self._memory_reader(conv, resolved)
 
         llm = LLMClient.from_config(resolved)
         try:
@@ -422,7 +424,9 @@ class TutorService:
                 "model_name": result.model_name,
             }
 
-        except ModelCallError:
+        except ModelCallError as exc:
+            if exc.category == "context":
+                raise ValidationError(str(exc)) from None
             raise BusinessError("抱歉，AI 暂时无法响应，请稍后再试。", status_code=502) from None
         finally:
             await llm.close()
@@ -517,7 +521,6 @@ class TutorService:
         if extended:
             # Same conversation only. Never truncate a pair or bridge a failed answer.
             pairs = []
-            remaining = 12000
             for answer, question in zip(messages, messages[1:]):
                 if (answer.role != "assistant" or question.role != "user" or answer.content == fallback
                         or answer.turn_seq != question.turn_seq):
@@ -526,11 +529,7 @@ class TutorService:
                 # remember it) as a substitute for a currently confirmed setting.
                 if preference(question.content):
                     continue
-                cost = len(question.content) + len(answer.content)
-                if cost > remaining and len(pairs) >= 4:
-                    break
                 pairs.extend((answer, question))
-                remaining -= cost
             messages = pairs
         messages.reverse()  # 时间正序
 
@@ -593,8 +592,8 @@ class TutorService:
             progress = await self._local_review(conv, content)
             if progress is None:
                 history = await self._load_history(conv.id, extended=bool(subject))
-                reader = self._memory_reader(conv, history)
                 resolved = await ModelConfigService(self.db, get_settings()).resolve_model("tutor_chat")
+                reader = self._memory_reader(conv, resolved)
                 model_name = resolved.model_name
                 llm = LLMClient.from_config(resolved)
                 progress = await self._pilot_reply(conv, content, resolved, llm)
@@ -626,7 +625,7 @@ class TutorService:
                 meta={"conversationId": conversation_id, "exceptionType": type(exc).__name__,
                       "reason": reason},
             )
-            error = ({"error": reason} if admin else
+            error = ({"error": reason} if admin or (isinstance(exc, ModelCallError) and exc.category == "context") else
                      {"error" if claim else "content": "抱歉，AI 暂时无法响应，请稍后再试。"})
             yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
             yield "data: [DONE]\n\n"

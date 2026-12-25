@@ -101,10 +101,10 @@ async def test_memory_access_versions_and_forgetting(api, monkeypatch):
     monkeypatch.setattr(memory, "async_session_factory", transaction)
     service = TutorService(db, student_id=student, student_memory=True)
     conv = SimpleNamespace(id=created.json()["data"]["id"], context={"subject": "math"})
-    assert "先给提示" in await service._memory_reader(conv)()
+    assert "先给提示" in await service._memory_reader(conv, None).read(None, False)
     assert not await memory.recall(student, "math", str(uuid4()), 1)
-    assert service._memory_reader(SimpleNamespace(context={})) is None
-    assert TutorService(db, student_id=None)._memory_reader(conv) is None
+    assert service._memory_reader(SimpleNamespace(context={}), None) is None
+    assert TutorService(db, student_id=None)._memory_reader(conv, None) is None
     assert "先给提示" in await memory.recall(student, "math")
     assert await memory.recall(student, "english") is None
     assert await memory.recall(student, None) is None
@@ -181,7 +181,8 @@ async def test_turn_summaries_and_suggestion_lifecycle(api, monkeypatch):
     history = await svc._load_history(cid, extended=True)
     assert len(history) == 38 and history[0].turn_seq == 4
     assert all(m.turn_seq == 4 + i // 2 for i, m in enumerate(history))
-    context = await svc._memory_reader(await svc.require_active(cid), history)()
+    reader = svc._memory_reader(await svc.require_active(cid), None)
+    _, context = await reader.prepare(history, "提示", "问题", 2048, False)
     assert "第2轮提出需要再讲「通分」" in context
     assert "private-data" not in context and "分步讲解" not in context
     assert not await memory.recall(student, "math", cid, 2)
@@ -230,6 +231,100 @@ async def test_turn_summaries_and_suggestion_lifecycle(api, monkeypatch):
     assert not after["items"] and not after["candidates"]
     assert not await memory.recall(student, "math")
     assert await db.get(ConversationSummary, cid) is None
+
+
+@pytest.mark.asyncio
+async def test_summary_binding_checked_evidence_and_stale_results(api, monkeypatch):
+    import json
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+    from application.services import session_summary as worker, student_memory as memory
+    from application.services.model_config_service import ModelConfigService
+    from config import get_settings
+    from infrastructure.persistence.models import ConversationSummary, SceneModelBinding
+    from interfaces.schemas.model_config import ModelConfigCreate, ModelProviderCreate
+    from shared.exceptions import NotFoundError
+
+    _, db, actor, other, _ = api
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "agent_memory_enabled", True)
+    monkeypatch.setattr(cfg, "agent_memory_allowlist", f"{actor.sub},{other}")
+    monkeypatch.setattr(cfg, "agent_summary_enabled", True)
+    models = ModelConfigService(db, cfg)
+    provider = await models.create_provider(ModelProviderCreate(
+        name="summary-test", provider_type="openai_compatible", api_key="test-only",
+        base_url="https://example.invalid/v1",
+    ))
+    config = await models.create_model_config(ModelConfigCreate(
+        provider_id=provider.id, model_name="summary-model", display_name="test",
+    ))
+    db.add(SceneModelBinding(scene_key="__default__", model_config_id=config.id))
+    await db.flush()
+    with pytest.raises(NotFoundError):
+        await models.resolve_model("session_summary")
+    binding = SceneModelBinding(scene_key="session_summary", model_config_id=config.id)
+    db.add(binding)
+    await db.flush()
+    svc = TutorService(db, student_id=actor.sub, student_memory=True)
+    conv = await svc.create_conversation(student_id=actor.sub, scene="free_chat", context={"subject": "math"})
+    settings = memory.StudentMemoryService(db, actor.sub)
+    await settings.toggle(0, True)
+    monkeypatch.setattr(svc, "_call_llm", AsyncMock(return_value={"content": "private response"}))
+    await svc.send_message(conv.id, "我没懂通分 private issue")
+    await svc.send_message(conv.id, "怎么约分")
+
+    @asynccontextmanager
+    async def session():
+        yield db
+
+    session.begin = session
+    monkeypatch.setattr(worker, "async_session_factory", session)
+    monkeypatch.setattr(memory, "async_session_factory", session)
+    model = SimpleNamespace(chat=AsyncMock(), close=AsyncMock())
+    monkeypatch.setattr(worker.LLMClient, "from_config", lambda config: model)
+    args = actor.sub, conv.id, "math", 1
+    assert await worker.generate(other, *args[1:]) == "stale"
+    model.chat.assert_not_called()
+    model.chat.return_value = SimpleNamespace(content='{"groups":[[0,99]]}', finish_reason="stop")
+    with pytest.raises(ValueError):
+        await worker.generate(*args)
+    summary = await db.get(ConversationSummary, conv.id)
+    assert summary.focus is None
+    payload = model.chat.await_args.args[0]
+    assert json.loads(payload) == [
+        {"id": 0, "topic": "通分", "state": "提出需要再讲"}, {"id": 1, "topic": "约分", "state": "问过"}
+    ]
+    assert "private" not in payload and actor.sub not in payload and conv.id not in payload
+    result = SimpleNamespace(content='{"groups":[[0,1]]}', finish_reason="stop")
+
+    async def delayed(*args, **kwargs):
+        await svc.send_message(conv.id, "练习方程")
+        return result
+
+    model.chat.side_effect = delayed
+    assert await worker.generate(*args) == "stale"
+    assert summary.focus is None and summary.covered_turn_seq == 3
+    model.chat.side_effect = None
+    model.chat.return_value = SimpleNamespace(content='{"groups":[[2],[0,1]]}', finish_reason="stop")
+    assert await worker.generate(*args) == "stored"
+    await db.refresh(summary)
+    assert "建议复习分组" in await memory.recall(actor.sub, "math", conv.id, 4)
+    assert "方程" not in await memory.recall(actor.sub, "math", conv.id, 3)
+    await svc.send_message(conv.id, "我没懂方程")
+    assert summary.focus is None
+
+    async def revoked(*args, **kwargs):
+        await settings.toggle(1, False)
+        return model.chat.return_value
+
+    model.chat.side_effect = revoked
+    assert await worker.generate(*args) == "stale"
+    assert not await memory.recall(actor.sub, "math", conv.id, 5)
+    assert await db.get(ConversationSummary, conv.id) is None
+    binding.is_active = False
+    await db.flush()
+    with pytest.raises(NotFoundError):
+        await models.resolve_model("session_summary")
 
 
 @pytest.mark.asyncio
@@ -379,6 +474,8 @@ async def test_extended_session_history_is_bounded_and_complete(api):
     db.add(Message(conversation_id=conv.id, role="system", content="not a user"))
     await db.flush()
     history = await svc._load_history(conv.id, extended=True)
+    from agent_runtime.context_budget import plan
+    history = plan(history, "", "new", 2048, {}).history
     assert [msg.content for msg in history] == [
         role + str(n) for n in range(2, 14) for role in ("user", "assistant")
     ]

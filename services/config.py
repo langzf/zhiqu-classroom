@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     agent_progress_enabled: bool = False
     agent_memory_enabled: bool = False
     agent_memory_extract_enabled: bool = False
+    agent_summary_enabled: bool = False
     agent_memory_allowlist: str = ""
     agent_progress_allowlist: str = ""  # Comma-separated pilot account IDs.
     agent_gateway_version: str = "unversioned"  # Rotate when the upstream channel changes.

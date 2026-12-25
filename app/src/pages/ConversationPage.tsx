@@ -15,6 +15,7 @@ export function Component() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState('');
   const [suggestionKey, setSuggestionKey] = useState('');
   const [loading, setLoading] = useState(true);
   const [streamingText, setStreamingText] = useState('');
@@ -152,6 +153,7 @@ export function Component() {
     const requestKey = pendingSend.current.key;
     const fromVoice = pendingSend.current.transcript;
     setSuggestionKey('');
+    setSendError('');
     setInput('');
     setSending(true);
     setStreamingText('');
@@ -191,7 +193,10 @@ export function Component() {
           void playAssistantText(fullText, aiMsg.id);
         }
       },
-      () => {
+      (error) => {
+        setSendError(error.message.startsWith('当前问题和最近对话过长')
+          ? '当前问题和最近对话过长，请缩短问题或新建对话。'
+          : '消息未发送成功，请稍后重试。');
         setMessages((prev) => prev.filter((m) => m.id !== tempUserMsg.id));
         setInput(text);
         setStreamingText('');
@@ -249,6 +254,7 @@ export function Component() {
         <div ref={bottomRef} />
       </div>
 
+      {sendError && <div className="send-error" role="alert">{sendError}</div>}
       <div className="input-bar">
         <button
           type="button"
@@ -262,6 +268,7 @@ export function Component() {
         <input
           value={input}
           onChange={e => {
+            setSendError('');
             if (!e.target.value) transcript.current = false;
             setInput(e.target.value);
           }}

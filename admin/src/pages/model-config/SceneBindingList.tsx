@@ -14,6 +14,7 @@ import {
 
 const SCENE_KEYS = [
   { value: 'tutor_chat', label: '智能辅导对话' },
+  { value: 'session_summary', label: '会话摘要（仅脱敏主题）' },
   { value: 'exercise_gen', label: '练习题生成' },
   { value: 'content_summary', label: '内容摘要' },
   { value: 'knowledge_explain', label: '知识点讲解' },

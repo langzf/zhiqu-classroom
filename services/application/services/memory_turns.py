@@ -49,8 +49,11 @@ async def project_turn(db, student_id, subject, epoch, question, answer):
                 db.add(summary)
             if question.turn_seq <= summary.covered_turn_seq:
                 return
-            summary.topics = summarize(summary.topics if summary.memory_epoch == epoch else [],
-                                       subject, question.content, question.turn_seq)
+            topics = summarize(summary.topics if summary.memory_epoch == epoch else [],
+                               subject, question.content, question.turn_seq)
+            if topics != summary.topics or summary.memory_epoch != epoch:
+                summary.focus = None
+            summary.topics = topics
             summary.covered_turn_seq = question.turn_seq
             summary.revision += 1
             summary.memory_epoch = epoch

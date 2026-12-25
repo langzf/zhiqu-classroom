@@ -149,6 +149,56 @@ async def test_memory_rechecked_before_retry(upstream, protocol, stream):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["chat_completions", "responses"])
+async def test_window_overflow_only_one_compact_retry(upstream, protocol):
+    from agent_runtime.context_budget import TurnContext
+    requests, replies = upstream
+    reader = AsyncMock(return_value="本人偏好")
+    budget = TurnContext({"context_window": 4096}, reader)
+    history = [ChatMessage(role, f"{role}-{n}", n) for n in range(1, 10) for role in ("user", "assistant")]
+    replies.extend([httpx.Response(400, json={"error": {"code": "context_length_exceeded"}}) for _ in range(2)])
+    client = LLMClient.from_config(config(api_protocol=protocol, stream_enabled=False, max_retries=3))
+    try:
+        with pytest.raises(ModelCallError, match="缩短问题"):
+            await client.chat("当前问题", system_prompt="系统", history=history, max_tokens=500, memory_reader=budget)
+        assert len(requests) == 2 and reader.await_count == 1
+        key = "input" if protocol == "responses" else "messages"
+        first, retry = [payload[key] for _, payload in requests]
+        assert "本人偏好" in str(first) and "本人偏好" not in str(retry)
+        assert len(first) > len(retry)
+        assert [m["content"] for m in retry[-5:]] == ["user-8", "assistant-8", "user-9", "assistant-9", "当前问题"]
+        assert all(str(payload).count("当前问题") == 1 for _, payload in requests)
+        assert all("系统" in str(payload) for _, payload in requests)
+        with pytest.raises(ModelCallError, match="缩短问题"):
+            await client.chat("太长" * 1000, memory_reader=budget)
+        assert len(requests) == 2
+        replies.append(httpx.Response(400, json={"error": {"code": "context_length_exceeded"}}))
+        with pytest.raises(ModelCallError, match="缩短问题"):
+            await client.chat("当前问题", history=history[-4:], memory_reader=TurnContext({}, AsyncMock(return_value=None)))
+        assert len(requests) == 3
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_partial_stream_does_not_retry_overflow(upstream):
+    from agent_runtime.context_budget import TurnContext
+    requests, replies = upstream
+    replies.append(response([
+        {"type": "response.output_text.delta", "delta": "已经输出"},
+        {"type": "response.failed", "response": {"error": {"code": "context_length_exceeded"}}},
+    ]))
+    client = LLMClient.from_config(config(api_protocol="responses", max_retries=2))
+    try:
+        with pytest.raises(ModelCallError, match="缩短问题"):
+            async for _ in client.chat_stream("问题", memory_reader=TurnContext({}, AsyncMock(return_value=None))):
+                pass
+        assert len(requests) == 1
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
 async def test_memory_failure_is_optional_and_private(monkeypatch):
     import asyncio
     from application.services import student_memory as memory

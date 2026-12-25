@@ -29,11 +29,12 @@ from typing import AsyncIterator, Awaitable, Callable, Optional
 import structlog
 from openai import AsyncOpenAI, APIConnectionError, APIStatusError, APITimeoutError, RateLimitError
 
+from agent_runtime.context_budget import ContextTooLarge, TurnContext
 from config import get_settings
 from shared.logging import report_trace_event, span_id_var, trace_id_var
 
 logger = structlog.get_logger()
-MemoryReader = Callable[[], Awaitable[str | None]]
+MemoryReader = Callable[[], Awaitable[str | None]] | TurnContext
 
 
 class ModelCallError(Exception):
@@ -46,6 +47,7 @@ class ModelCallError(Exception):
         "timeout": "模型请求超时",
         "connection": "无法连接模型服务",
         "parameters": "模型请求参数不受支持，请检查模型配置",
+        "context": "当前问题和最近对话过长，请缩短问题或新建对话",
         "interrupted": "模型输出中断或未完成",
         "empty": "模型没有返回可用文本",
         "tool_result": "模型未正确返回工具提供的校验值",
@@ -82,6 +84,9 @@ def classify_error(exc) -> ModelCallError:
         category = "connection"
     elif status == 404:
         category = "protocol"
+    elif status in (None, 400, 413, 422) and any(key in detail for key in (
+            "context_length_exceeded", "maximum context length", "context window exceeded", "context_window_exceeded")):
+        category = "context"
     elif status in (400, 422):
         category = "parameters"
     elif getattr(exc, "type", "") == "response.incomplete":
@@ -256,10 +261,25 @@ class LLMClient:
         started = time.monotonic()
         meta = {"model": model, "protocol": self.api_protocol, "stream": stream}
         emitted = False
-        for attempt in range(self.max_retries + 1):
+        compact = False
+        budgeted = isinstance(memory_reader, TurnContext)
+        for attempt in range(self.max_retries + 2):
             meta["attempt"] = attempt + 1
-            if memory_reader:
+            if budgeted:
+                try:
+                    selected, memory = await memory_reader.prepare(history, prompt, content, max_tokens, compact)
+                except ContextTooLarge:
+                    raise ModelCallError("context") from None
+                messages = self._build_messages(content, None if responses else prompt, selected)
+                items = [{"role": m.role, "content": m.content} for m in messages]
+                if compact and items == payload["input" if responses else "messages"]:
+                    # Two mandatory pairs may already be the smallest safe request.
+                    raise ModelCallError("context")
+                if responses and not max_tokens:
+                    payload["max_output_tokens"] = 2048
+            elif memory_reader:
                 memory = await memory_reader()
+            if memory_reader:
                 # Rebuild from original history on each attempt. Preferences are not system instructions.
                 payload["input" if responses else "messages"] = (
                     [*items[:-1], {"role": "user", "content": memory}, items[-1]] if memory else items
@@ -272,7 +292,8 @@ class LLMClient:
                     raise ModelCallError("empty")
             except Exception as exc:
                 failure = classify_error(exc)
-                retry = not emitted and failure.retryable and attempt < self.max_retries
+                shrink = not emitted and budgeted and not compact and failure.category == "context"
+                retry = shrink or (not emitted and not compact and failure.retryable and attempt < self.max_retries)
                 details = {**meta, "category": failure.category, "exceptionType": type(exc).__name__,
                            "durationMs": int((time.monotonic() - started) * 1000)}
                 logger.warning("model_call_failed", **details, status=failure.status)
@@ -283,6 +304,9 @@ class LLMClient:
                 )
                 if not retry:
                     raise failure from None
+                if shrink:
+                    compact = True
+                    continue
                 await asyncio.sleep(min(0.5 * 2**attempt, 4))
             else:
                 report_trace_event(

@@ -4,6 +4,8 @@
 
 ## 模型配置
 
+「场景绑定」可单独选择 `session_summary`（会话摘要，仅脱敏主题）。未明确绑定或停用时不使用默认模型。主聊天的上下文窗口、输出预留和分词器在 `tutor_chat` 的参数覆盖中配置；试点开关与验收见[后端手册](../services/README.md)。
+
 在「模型配置 → 模型配置 → 编辑」按模型选择 Chat Completions 或 Responses API。
 模型名称必须与上游 ID 大小写一致，显示名称仅用于页面展示。供应商地址填写包含版本的 API 根地址，例如 `https://example.org/v1`。
 

@@ -62,3 +62,4 @@ class ConversationSummary(Base):
     revision: Mapped[int]
     covered_turn_seq: Mapped[int]
     topics: Mapped[list] = mapped_column(JSONB)
+    focus: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
