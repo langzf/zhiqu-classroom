@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from interfaces.schemas.base import OrmBase
 
@@ -47,6 +47,11 @@ class UserOut(OrmBase):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("nickname", mode="before")
+    @classmethod
+    def normalize_nickname(cls, value):
+        return "" if value is None else value
 
     @model_validator(mode="before")
     @classmethod

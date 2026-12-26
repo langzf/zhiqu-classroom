@@ -147,6 +147,10 @@ async def test_reviewed_choice_end_to_end(api, monkeypatch):
                 options=["2/5", "5/6"], correct_index=1, explanation="先通分成六分之三和六分之二。")
     assert (await client.post(root, json=body)).status_code == 403
     actor.role, actor.sub = "admin", admin
+    students = await client.get("admin/users?role=student&is_active=true&page_size=100")
+    assert students.status_code == 200
+    names = {item["id"]: item["nickname"] for item in students.json()["data"]["items"]}
+    assert names[student] == ""
     for bad in ({"options": ["x", " x "]}, {"correct_index": 2}, {"correct_index": True},
                 {"question": " "}, {"student_id": admin}, {"knowledge_point_id": str(uuid4())}):
         assert (await client.post(root, json=body | bad)).status_code == 422
