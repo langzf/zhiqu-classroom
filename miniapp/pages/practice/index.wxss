@@ -1,0 +1,10 @@
+.choice { margin-bottom: 24rpx; word-break: break-all; line-height: 1.6; }
+.topic { color: #667085; font-size: 25rpx; }
+.question, .result { font-size: 31rpx; font-weight: 600; margin: 16rpx 0; }
+.option { display: flex; align-items: center; padding: 18rpx; margin: 12rpx 0;
+  border: 1px solid #dde3ed; border-radius: 12rpx; }
+.option radio { flex-shrink: 0; }
+.picked { background: #edf4ff; border-color: #97bafd; }
+.correct { background: #ecfaf4; border-color: #75bc9e; }
+.answer { margin-top: 24rpx; color: white; background: #2563eb; font-size: 30rpx; }
+.nav { display: flex; align-items: center; justify-content: space-between; }

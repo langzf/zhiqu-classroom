@@ -8,6 +8,9 @@
   </view>
 
   <view class="section">
+    <button class="practice-entry" bindtap="goPractice">单选练习</button>
+  </view>
+  <view class="section">
     <view class="section-title">学习任务</view>
     <view wx:if="{{loading}}" class="empty">加载中...</view>
     <view wx:elif="{{tasks.length === 0}}" class="empty card">暂无学习任务</view>

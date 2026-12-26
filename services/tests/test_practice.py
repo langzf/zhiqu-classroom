@@ -15,6 +15,9 @@ from infrastructure.persistence.models import (
 
 
 def test_scope_and_half_open_week():
+    from application.services.practice_review import _plain
+
+    assert _plain("1 < 2 * 3", 80) == "1 ＜ 2 ∗ 3"
     now = datetime(2026, 5, 10, 16, 30, tzinfo=timezone.utc)
     start, end, zone = week_window("本周", now, None)
     assert end == now and start == now - timedelta(minutes=30) and zone == "北京时间"
@@ -128,3 +131,142 @@ async def test_real_submission_and_local_query(api, monkeypatch):
     monkeypatch.setattr(get_settings(), "agent_progress_allowlist", other)
     assert await service._local_review(conv, question) is None
     assert not await LearningCoreService(db).practice_profile(str(uuid4()))
+
+
+@pytest.mark.asyncio
+async def test_reviewed_choice_end_to_end(api, monkeypatch):
+    client, db, actor, other, admin = api
+    student = actor.sub
+    setup_pilot(monkeypatch, student)
+    monkeypatch.setattr(get_settings(), "agent_verified_practice_enabled", True)
+    kp = point()
+    db.add_all([kp, StudentProfile(user_id=student, grade="grade_5"), StudentProfile(user_id=other, grade="grade_5")])
+    await db.flush()
+    root = "admin/learning/choices"
+    body = dict(student_id=student, knowledge_point_id=str(kp.id), question="1/2 + 1/3 = ?",
+                options=["2/5", "5/6"], correct_index=1, explanation="先通分成六分之三和六分之二。")
+    assert (await client.post(root, json=body)).status_code == 403
+    actor.role, actor.sub = "admin", admin
+    for bad in ({"options": ["x", " x "]}, {"correct_index": 2}, {"correct_index": True},
+                {"question": " "}, {"student_id": admin}, {"knowledge_point_id": str(uuid4())}):
+        assert (await client.post(root, json=body | bad)).status_code == 422
+    ids = [(await client.post(root, json=body)).json()["data"]["id"] for _ in range(2)]
+    task_id = ids[0]
+    assert (await client.patch("admin/learning/learning-tasks/" + task_id, json={"score": 100})).status_code == 409
+    actor.role, actor.sub = "student", other
+    choices = "app/learning/choices"
+    url = f"{choices}/{task_id}/submit"
+    assert not (await client.get(choices)).json()["data"]["items"]
+    assert (await client.post(url, json={"selected_index": 0})).status_code == 404
+    actor.sub = student
+    pending = await client.get(choices)
+    assert "no-store" in pending.headers["cache-control"] and pending.json()["data"]["total"] == 2
+    for secret in ("correct_index", "explanation", body["explanation"]):
+        assert secret not in pending.text
+    assert (await client.post(f"app/learning/learning-tasks/{task_id}/submit", json={"score": 100})).status_code == 409
+    for bad in ({"selected_index": 2}, {"selected_index": 0, "score": 100}, {"selected_index": "1"}):
+        assert (await client.post(url, json=bad)).status_code == 422
+    svc = TutorService(db, student_id=student, is_student=True)
+    conv = await svc.create_conversation(student_id=student)
+    question = "我本周的数学练习错在哪？"
+    _, before = await svc.send_message(conv.id, question)
+    assert "未查到" in before.content
+    result = (await client.post(url, json={"selected_index": 0})).json()["data"]
+    assert result["correct_index"] == 1 and result["explanation"] == body["explanation"]
+    assert (await client.post(url, json={"selected_index": 0})).json()["data"] == result
+    assert (await client.post(url, json={"selected_index": 1})).status_code == 409
+    assert (await db.get(LearningTask, task_id)).config["score"] == 0
+    _, single = await svc.send_message(conv.id, question)
+    assert "只看到一次" in single.content and "选了 A" in single.content and body["explanation"] in single.content
+    await client.post(f"{choices}/{ids[1]}/submit", json={"selected_index": 1})
+    assert (await db.get(LearningTask, ids[1])).config["score"] == 100
+    db.add(LearningTask(student_id=student, knowledge_point_ids=[str(kp.id)], title="fake",
+                        subject="math", status="completed", submitted_at=datetime.now(timezone.utc),
+                        config={"score": 100, "score_source": "reviewed_choice_v1"}))
+    await db.flush()
+    stream = await client.post(f"app/tutor/conversations/{conv.id}/messages", json={"content": question})
+    assert "共 2 道，答对 1 道，答错 1 道" in stream.text and "[DONE]" in stream.text
+    runs = list(await db.scalars(select(AgentRun).where(AgentRun.conversation_id == conv.id)))
+    assert len(runs) == 3 and all(r.tool == "my_practice" and not r.turns for r in runs)
+    assert not await svc._load_history(conv.id)
+    assert not await db.scalar(select(MasteryRecord).where(MasteryRecord.student_id == student))
+    kp.chapter.textbook.deleted_at = datetime.now(timezone.utc)
+    await db.flush()
+    assert not (await client.get(choices)).json()["data"]["items"]
+    _, after = await svc.send_message(conv.id, question)
+    assert "未查到" in after.content
+
+
+@pytest.mark.asyncio
+async def test_generated_resource_is_not_reviewed(api, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from infrastructure.persistence.models import ReviewedChoice
+
+    client, db, actor, _, admin = api
+    actor.role, actor.sub = "admin", admin
+    kp = point()
+    db.add(kp)
+    await db.flush()
+    model = SimpleNamespace(chat=AsyncMock(return_value=SimpleNamespace(
+        content='[{"question":"示例","options":["一","二"],"answer":"B"}]', model_name="demo")))
+    monkeypatch.setattr("infrastructure.external.llm_client.get_llm_client", lambda: model)
+    root = "admin/content"
+    assert (await client.get(root + "/exercise-topics")).json()["data"][0]["id"] == str(kp.id)
+    result = await client.post(root + "/exercises/generate", json={"knowledge_point_id": str(kp.id)})
+    assert result.status_code == 200 and result.json()["data"][0]["knowledge_point_id"] == str(kp.id)
+    resources = (await client.get(root + "/exercises?exercise_type=choice")).json()["data"]
+    assert resources["total"] == 1 and resources["items"][0]["content_json"]["question"] == "示例"
+    assert not await db.scalar(select(ReviewedChoice))
+
+
+@pytest.mark.asyncio
+async def test_two_devices_cannot_replace_answer():
+    import asyncio
+    import os
+    from sqlalchemy import delete
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from infrastructure.persistence.models import User
+    from interfaces.schemas.learning import ChoiceReview
+    from shared.exceptions import ConflictError
+
+    url = os.environ.get("ZQ_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("requires a disposable database")
+    engine = create_async_engine(url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    student, admin = str(uuid4()), str(uuid4())
+    kp = point()
+    book = kp.chapter.textbook
+    try:
+        async with sessions.begin() as db:
+            db.add_all([User(id=student, role="student"), User(id=admin, role="admin"), kp])
+            await db.flush()
+            db.add(StudentProfile(user_id=student, grade="grade_5"))
+            await db.flush()
+            task = await LearningCoreService(db).assign_choice(admin, ChoiceReview(
+                student_id=student, knowledge_point_id=kp.id, question="1 + 1", options=["1", "2"],
+                correct_index=1, explanation="1 + 1 = 2",
+            ))
+
+        async def submit(index):
+            try:
+                async with sessions.begin() as db:
+                    return await LearningCoreService(db).answer_choice(student, task, index)
+            except ConflictError:
+                return None
+
+        results = await asyncio.wait_for(asyncio.gather(submit(0), submit(1)), 5)
+        assert results.count(None) == 1
+        winner = next(row for row in results if row)
+        assert await submit(winner["selected_index"]) == winner
+        async with sessions() as db:
+            stored = await db.get(LearningTask, task)
+            assert stored.config["score"] == 100 * winner["selected_index"]
+            assert stored.submitted_at == winner["submitted_at"]
+    finally:
+        async with sessions.begin() as db:
+            await db.execute(delete(User).where(User.id.in_([student, admin])))
+            if book.id:
+                await db.execute(delete(Textbook).where(Textbook.id == book.id))
+        await engine.dispose()

@@ -64,9 +64,9 @@ async def execute_pilot(db, student_id, conversation_id, content, tool, resolved
             count = len(rows or [])
             return {"matches": count}, str(count), directory_answer(rows)
 
-        if tool == "practice_submissions":
+        if tool in ("practice_submissions", "my_practice"):
             async with asyncio.timeout(3):
-                result = await submission_answer(db, student_id, practice_scope)
+                result = await submission_answer(db, student_id, practice_scope, verified=tool == "my_practice")
         elif tool == "review_plan" and review_enabled(student_id):
             async with asyncio.timeout(3):
                 answer = await review_answer(db, student_id, subject)

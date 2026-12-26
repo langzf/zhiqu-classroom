@@ -31,6 +31,8 @@
   margin-bottom: 18rpx;
 }
 
+.practice-entry { font-size: 30rpx; background: #fff; color: #245ac5; border-radius: 14rpx; }
+
 .task-title {
   font-weight: 700;
   margin-bottom: 12rpx;

@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { listTextbooks } from '@/api/content';
-import { listTasks } from '@/api/learning';
+import { listTasks, type TaskOut } from '@/api/learning';
+import ChoiceList from '@/components/ChoiceList';
 import { Loading, Empty } from '@/components/Feedback';
-import type { Textbook, LearningTask } from '@zhiqu/shared';
+import type { Textbook } from '@zhiqu/shared';
 
-type Tab = 'textbooks' | 'tasks';
+type Tab = 'textbooks' | 'tasks' | 'choices';
 
 export function Component() {
   const navigate = useNavigate();
@@ -24,6 +25,7 @@ export function Component() {
         {[
           { key: 'textbooks' as Tab, label: '教材' },
           { key: 'tasks' as Tab, label: '学习任务' },
+          { key: 'choices' as Tab, label: '单选练习' },
         ].map((t) => (
           <button
             key={t.key}
@@ -42,7 +44,7 @@ export function Component() {
       </div>
 
       <div style={{ padding: 'var(--spacing-lg)' }}>
-        {tab === 'textbooks' ? (
+        {tab === 'choices' ? <ChoiceList /> : tab === 'textbooks' ? (
           <TextbookList onSelect={(id) => navigate(`/textbook/${id}`)} />
         ) : (
           <TaskList onSelect={(id) => navigate(`/task/${id}`)} />
@@ -117,12 +119,12 @@ function TextbookList({ onSelect }: { onSelect: (id: string) => void }) {
 
 /* ── Task List ── */
 function TaskList({ onSelect }: { onSelect: (id: string) => void }) {
-  const [tasks, setTasks] = useState<LearningTask[]>([]);
+  const [tasks, setTasks] = useState<TaskOut[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     listTasks()
-      .then((r) => setTasks(r.items.filter((t: LearningTask) => t.status !== 'completed' && t.status !== 'expired')))
+      .then((r) => setTasks(r.items.filter(t => t.status !== 'completed' && t.status !== 'expired')))
       .catch(() => {})
       .finally(() => setLoading(false));
   }, []);
@@ -141,7 +143,7 @@ function TaskList({ onSelect }: { onSelect: (id: string) => void }) {
         >
           <div style={{ fontWeight: 500, marginBottom: 4 }}>{task.title}</div>
           <div style={{ fontSize: 'var(--font-xs)', color: 'var(--color-text-tertiary)' }}>
-            进度 {task.progress_pct ?? 0}%
+            {task.progress_pct == null ? '学习任务' : '进度 ' + task.progress_pct + '%'}
           </div>
         </div>
       ))}

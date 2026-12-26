@@ -1,9 +1,10 @@
 import type { ApiResponse, PaginatedData } from '@zhiqu/shared';
-import type { LearningTask, TaskProgress, SubmitProgressRequest } from '@zhiqu/shared';
+import type { LearningTask, SubmitProgressRequest } from '@zhiqu/shared';
 import { client, unwrap, unwrapPaged } from './client';
 
 // ── Backend schemas (local mirrors) ──
 export interface TaskOut {
+  progress_pct?: number;
   id: string;
   title: string;
   task_type: string;
@@ -72,6 +73,26 @@ export function submitTask(taskId: string, data: SubmitProgressRequest) {
 }
 
 // ── 学习任务（LearningCoreService，学生自主学习）──
+
+export interface Choice {
+  id: string;
+  title: string;
+  question: string;
+  options: string[];
+  selected_index?: number;
+  correct_index?: number;
+  explanation?: string;
+}
+
+export function listChoices(page: number) {
+  return client.get<ApiResponse<PaginatedData<Choice>>>('/app/learning/choices', {
+    params: { page, page_size: 10 },
+  }).then(unwrapPaged);
+}
+
+export function answerChoice(id: string, selected_index: number) {
+  return client.post<ApiResponse<Choice>>('/app/learning/choices/' + id + '/submit', { selected_index }).then(unwrap);
+}
 
 export function listLearningTasks(params: { status?: string; page?: number; page_size?: number } = {}) {
   return client.get<ApiResponse<PaginatedData<LearningTask>>>('/app/learning/learning-tasks', { params }).then(unwrapPaged);

@@ -37,7 +37,7 @@ class ExerciseService:
         difficulty: Optional[int] = None,
         exercise_type: str = "choice",
         template_code: Optional[str] = None,
-    ) -> list[dict]:
+    ) -> list[GeneratedResource]:
         """
         根据知识点生成练习题
 
@@ -85,27 +85,27 @@ class ExerciseService:
             exercises = self._parse_exercises(result.content)
 
         except Exception as e:
-            logger.error(
-                "exercise_generation_failed",
-                kp_ids=knowledge_point_ids,
-                error=str(e),
-            )
-            raise BusinessError(f"习题生成失败：{e}")
+            logger.error("exercise_generation_failed", exception_type=type(e).__name__)
+            raise BusinessError("习题生成失败，请检查模型配置或手动录入", status_code=502) from None
 
         # 4. 保存到 generated_resources
         saved = []
         for ex in exercises:
+            if not isinstance(ex, dict) or not isinstance(ex.get("question"), str) or not ex["question"].strip():
+                continue
             resource = GeneratedResource(
                 id=str(generate_uuid7()),
-                knowledge_point_id=kps[0].chapter_id,  # 关联章节
+                knowledge_point_id=kps[0].id,
                 resource_type="exercise",
-                content=ex,
-                model_name=result.model_name,
-                token_count=result.total_tokens // max(len(exercises), 1),
+                title=ex["question"][:200],
+                content_json={**ex, "exercise_type": exercise_type},
+                llm_model=result.model_name[:50] if result.model_name else None,
             )
             self.db.add(resource)
-            saved.append(ex)
+            saved.append(resource)
 
+        if not saved:
+            raise BusinessError("未生成有效习题，请重试")
         await self.db.flush()
 
         logger.info(
@@ -135,7 +135,7 @@ class ExerciseService:
             tpl = result.scalar_one_or_none()
             if tpl:
                 return tpl.content.format(
-                    knowledge_points="\n".join(kp.name for kp in kps),
+                    knowledge_points="\n".join(kp.title for kp in kps),
                     count=count,
                     difficulty=difficulty,
                     exercise_type=exercise_type,
@@ -143,7 +143,7 @@ class ExerciseService:
 
         # 默认 prompt
         kp_desc = "\n".join(
-            f"- {kp.name}（难度 {kp.difficulty}/5）" for kp in kps
+            f"- {kp.title}（难度 {kp.difficulty}/5）" for kp in kps
         )
         difficulty_map = {1: "简单", 2: "较简单", 3: "中等", 4: "较难", 5: "困难"}
         diff_label = difficulty_map.get(difficulty, "中等")
@@ -190,5 +190,5 @@ class ExerciseService:
                 return data["exercises"]
             return [data]
         except json.JSONDecodeError:
-            logger.warning("exercise_parse_failed", content=content[:200])
+            logger.warning("exercise_parse_failed")
             return [{"raw_content": content, "parse_error": True}]

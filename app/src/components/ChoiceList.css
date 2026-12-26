@@ -1,0 +1,10 @@
+.choice { margin-bottom: 16px; overflow-wrap: anywhere; }
+.choice small { color: var(--color-text-secondary); }
+.choice fieldset { border: 0; padding: 0; min-width: 0; margin: 12px 0; }
+.choice legend { font-weight: 600; white-space: pre-wrap; margin-bottom: 8px; }
+.choice label { display: flex; align-items: baseline; gap: 10px; margin-top: 6px;
+  padding: 12px; border: 1px solid var(--color-border-light); border-radius: 8px; }
+.choice label.picked { background: #edf4ff; border-color: #97bafd; }
+.choice label.correct { background: #ecfaf4; border-color: #75bc9e; }
+.choice p { margin-top: 6px; white-space: pre-wrap; }
+.choice-nav { display: flex; align-items: center; justify-content: space-between; }

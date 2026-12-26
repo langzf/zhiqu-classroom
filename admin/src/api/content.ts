@@ -79,7 +79,7 @@ export function listResources(kpId: string) {
 // ── 习题 ──
 
 export function generateExercises(data: { knowledge_point_id: string; count?: number; exercise_type?: string }) {
-  return client.post<ApiResponse<unknown>>('/admin/content/exercises/generate', data).then(unwrap);
+  return unwrap<GeneratedResource[]>(client.post('/admin/content/exercises/generate', data));
 }
 
 export function createExercise(data: { knowledge_point_id: string; question: string; exercise_type: string; options?: unknown; answer: string; explanation?: string }) {
@@ -87,7 +87,12 @@ export function createExercise(data: { knowledge_point_id: string; question: str
 }
 
 export function listExercises(params: { knowledge_point_id?: string; exercise_type?: string; page?: number; page_size?: number } = {}) {
-  return client.get<ApiResponse<PaginatedData<unknown>>>('/admin/content/exercises', { params }).then(unwrapPaged);
+  return unwrap<PaginatedData<GeneratedResource>>(client.get('/admin/content/exercises', { params }));
+}
+
+export interface ExerciseTopic { id: string; title: string; book: string; grade_range: string }
+export function exerciseTopics(query = '') {
+  return unwrap<ExerciseTopic[]>(client.get('/admin/content/exercise-topics', { params: { query } }));
 }
 
 // ── 提示词模板 ──

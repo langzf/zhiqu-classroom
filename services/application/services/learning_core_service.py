@@ -13,13 +13,15 @@ import structlog
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.exceptions import NotFoundError, ValidationError
+from shared.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from shared.logging import report_trace_event
 from infrastructure.persistence.models import Chapter, KnowledgePoint, StudentProfile, Textbook, User
 from application.services.content_service import ContentService
 
 from infrastructure.persistence.models.learning import (
     LearningTask,
     MasteryRecord,
+    ReviewedChoice,
     StudySession,
 )
 
@@ -68,7 +70,7 @@ class LearningCoreService:
         )
         if student_id is not None:
             stmt = stmt.where(LearningTask.student_id == student_id)
-        result = await self.db.execute(stmt.with_for_update())
+        result = await self.db.execute(stmt.with_for_update().execution_options(populate_existing=True))
         task = result.scalar_one_or_none()
         if not task:
             raise NotFoundError("学习任务不存在")
@@ -103,6 +105,7 @@ class LearningCoreService:
 
     async def update_task(self, task_id: str, **kwargs) -> LearningTask:
         task = await self.get_task(task_id)
+        await self._require_ungraded(task)
 
         # 状态流转校验
         new_status = kwargs.get("status")
@@ -130,6 +133,7 @@ class LearningCoreService:
         answer_snapshot: Optional[dict] = None,
     ) -> LearningTask:
         task = await self.get_task(task_id, student_id=student_id)
+        await self._require_ungraded(task)
         if task.status not in ("pending", "in_progress"):
             raise ValidationError("当前任务不可提交")
         task.status = "completed"
@@ -145,6 +149,109 @@ class LearningCoreService:
         await self.db.refresh(task)
 
         return task
+
+    async def _require_ungraded(self, task):
+        if await self.db.get(ReviewedChoice, task.id):
+            raise ConflictError("已审核单选题仅允许学生通过答题入口提交")
+
+    async def assign_choice(self, admin, review):
+        from application.services.student_memory import SUBJECT_NAMES
+
+        if not await self.db.scalar(select(User.id).where(
+            User.id == admin, User.role == "admin", User.is_active.is_(True), User.deleted_at.is_(None),
+        )):
+            raise ForbiddenError()
+        student = str(review.student_id)
+        profile = await self.practice_profile(student)
+        ranges = ContentService.visible_grade_ranges(profile.grade if profile else None)
+        row = (await self.db.execute(
+            select(KnowledgePoint.title, Textbook.subject).select_from(KnowledgePoint)
+            .join(Chapter, KnowledgePoint.chapter_id == Chapter.id).join(Textbook, Chapter.textbook_id == Textbook.id)
+            .where(KnowledgePoint.id == review.knowledge_point_id, Textbook.grade_range.in_(ranges),
+                   Textbook.parse_status == "completed", Textbook.deleted_at.is_(None))
+        )).one_or_none()
+        if not row or row.subject not in (*SUBJECT_NAMES, *SUBJECT_NAMES.values()):
+            raise ValidationError("请核对学生年级、教材可见性与知识点学科")
+        task = await self.create_task(student, str(review.knowledge_point_id))
+        task.subject = row.subject
+        task.title = row.title[:180] + " · 单选题"
+        self.db.add(ReviewedChoice(
+            task_id=task.id, approved_by=admin, knowledge_point_id=str(review.knowledge_point_id),
+            question=review.question, options=review.options, correct_index=review.correct_index,
+            explanation=review.explanation,
+        ))
+        await self.db.flush()
+        report_trace_event(level="info", message="choice_assigned", meta={"source": "admin_review"})
+        return task.id
+
+    @staticmethod
+    def _visible_choices(student, grade):
+        task, choice = LearningTask, ReviewedChoice
+        return (select(task, choice).select_from(task).join(choice, choice.task_id == task.id)
+                .join(KnowledgePoint, KnowledgePoint.id == choice.knowledge_point_id)
+                .join(Chapter, Chapter.id == KnowledgePoint.chapter_id)
+                .join(Textbook, Textbook.id == Chapter.textbook_id)
+                .where(task.student_id == student, task.deleted_at.is_(None), task.task_type == "exercise",
+                       task.knowledge_point_ids == func.jsonb_build_array(KnowledgePoint.id),
+                       task.subject == Textbook.subject, Textbook.deleted_at.is_(None),
+                       Textbook.parse_status == "completed",
+                       Textbook.grade_range.in_(ContentService.visible_grade_ranges(grade))))
+
+    @staticmethod
+    def _choice_view(task, choice):
+        # Never serialize the private snapshot through a generic task response.
+        result = {"id": task.id, "title": task.title, "question": choice.question, "options": choice.options}
+        if choice.selected_index is not None:
+            result.update(selected_index=choice.selected_index, correct_index=choice.correct_index,
+                          explanation=choice.explanation, submitted_at=task.submitted_at)
+        return result
+
+    async def list_choices(self, student, page, page_size):
+        profile = await self.practice_profile(student)
+        if not profile:
+            return [], 0
+        stmt = self._visible_choices(student, profile.grade)
+        total = await self.db.scalar(select(func.count()).select_from(stmt.subquery()))
+        rows = await self.db.execute(stmt.order_by(LearningTask.created_at.desc(), LearningTask.id.desc())
+                                     .offset((page - 1) * page_size).limit(page_size))
+        return [self._choice_view(*row) for row in rows], total
+
+    async def answer_choice(self, student, task_id, selected):
+        profile = await self.practice_profile(student)
+        if not profile:
+            raise NotFoundError("choice")
+        stmt = self._visible_choices(student, profile.grade).where(LearningTask.id == str(task_id))
+        row = (await self.db.execute(stmt.with_for_update(of=[LearningTask, ReviewedChoice])
+                                     .execution_options(populate_existing=True))).one_or_none()
+        if not row:
+            raise NotFoundError("choice")
+        task, choice = row
+        if choice.selected_index is not None:
+            if choice.selected_index == selected:
+                return self._choice_view(task, choice)
+            raise ConflictError("本题已提交，请刷新查看结果")
+        if task.status not in ("pending", "in_progress") or type(selected) is not int or not 0 <= selected < len(choice.options):
+            raise ValidationError("任务状态或所选选项无效")
+        choice.selected_index = selected
+        task.submitted_at = datetime.now(timezone.utc)
+        task.status = "completed"
+        task.config = {"score_source": "reviewed_choice_v1", "score": 100 if selected == choice.correct_index else 0,
+                       "completed_at": task.submitted_at.isoformat(), "answer_snapshot": {"selected_index": selected}}
+        await self.db.flush()
+        report_trace_event(level="info", message="choice_graded", meta={"source": "reviewed_choice_v1"})
+        return self._choice_view(task, choice)
+
+    async def verified_practice(self, student, grade, subjects, start, end):
+        task, choice = LearningTask, ReviewedChoice
+        wrong = choice.selected_index != choice.correct_index
+        stmt = (self._visible_choices(student, grade)
+                .where(task.subject.in_(subjects), task.status == "completed", choice.selected_index.is_not(None),
+                       task.submitted_at >= start, task.submitted_at < end)
+                .with_only_columns(task.id, task.submitted_at, KnowledgePoint.title, choice.selected_index,
+                                   choice.correct_index, choice.explanation, func.count().over().label("total"),
+                                   func.count().filter(wrong).over().label("wrong_count"))
+                .order_by(wrong.desc(), task.submitted_at.desc(), task.id.desc()).limit(5))
+        return (await self.db.execute(stmt)).all()
 
     # ── MasteryRecord ─────────────────────────────────
 

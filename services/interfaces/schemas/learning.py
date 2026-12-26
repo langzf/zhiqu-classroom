@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from uuid import UUID
-from typing import Optional
+from typing import Annotated, Optional
 
-from pydantic import AliasPath, BaseModel, Field
+from pydantic import AliasPath, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from interfaces.schemas.base import OrmBase
 
@@ -160,6 +160,27 @@ class ProgressOut(OrmBase):
 
 
 # ── LearningTask ──────────────────────────────────────
+
+
+class ChoiceReview(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    student_id: UUID
+    knowledge_point_id: UUID
+    question: str = Field(min_length=1, max_length=500)
+    options: list[Annotated[str, StringConstraints(min_length=1, max_length=200)]] = Field(min_length=2, max_length=6)
+    correct_index: int = Field(strict=True, ge=0, le=5)
+    explanation: str = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def valid_options(self):
+        if len(set(self.options)) != len(self.options) or self.correct_index >= len(self.options):
+            raise ValueError("选项不得重复，且必须指定一个有效答案")
+        return self
+
+
+class ChoiceSubmission(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    selected_index: int = Field(strict=True, ge=0, le=5)
 
 
 class LearningTaskCreate(OrmBase):

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from infrastructure.persistence.models import (
     Chapter,
+    GeneratedResource,
     KnowledgePoint,
     KpEmbedding,
     StudentProfile,
@@ -219,8 +220,6 @@ class ContentService:
         threshold: float = 0.7,
     ) -> list[dict]:
         """向量相似度搜索知识点"""
-        from pgvector.sqlalchemy import Vector
-
         # cosine distance
         distance = KpEmbedding.embedding.cosine_distance(query_embedding)
 
@@ -265,6 +264,17 @@ class ContentService:
         level = int(grade.split("_")[1])
         ranges = [f"grade_{a}-grade_{b}" for a in range(1, level+1) for b in range(level, 13)]
         return [grade, *ranges]
+
+    async def exercise_topics(self, query):
+        stmt = (
+            select(KnowledgePoint.id, KnowledgePoint.title, Textbook.title.label("book"), Textbook.grade_range)
+            .select_from(KnowledgePoint).join(Chapter, Chapter.id == KnowledgePoint.chapter_id)
+            .join(Textbook, Textbook.id == Chapter.textbook_id)
+            .where(Textbook.deleted_at.is_(None), Textbook.parse_status == "completed",
+                   KnowledgePoint.title.icontains(query, autoescape=True))
+            .order_by(KnowledgePoint.title, KnowledgePoint.id).limit(100)
+        )
+        return (await self.db.execute(stmt)).mappings().all()
 
     async def student_directory(self, student_id: str, query: str) -> list[dict] | None:
         """Restrict the pilot to an explicit grade and completed catalog entries."""
@@ -330,11 +340,13 @@ class ContentService:
         resource_type: Optional[str] = None,
         page: int = 1,
         page_size: int = 20,
+        exercise_type: Optional[str] = None,
     ) -> tuple[list, int]:
         """查询已生成资源列表"""
-        base = select(GeneratedResource).where(
-            GeneratedResource.deleted_at.is_(None)
-        )
+        base = (select(GeneratedResource).join(KnowledgePoint).join(Chapter).join(Textbook)
+                .where(Textbook.deleted_at.is_(None)))
+        if exercise_type:
+            base = base.where(GeneratedResource.content_json["exercise_type"].astext == exercise_type)
         if knowledge_point_id:
             base = base.where(
                 GeneratedResource.knowledge_point_id == knowledge_point_id

@@ -13,10 +13,16 @@ from interfaces.schemas.learning import (
     TaskItemCreate, TaskItemUpdate, TaskItemOut,
     ProgressOut,
     LearningTaskCreate, LearningTaskUpdate, LearningTaskOut,
+    ChoiceReview,
 )
 from interfaces.api.deps import AdminUser, LearningSvc, LearningCoreSvc
 
 router = APIRouter(prefix="/api/v1/admin/learning", tags=["admin-learning"])
+
+
+@router.post("/choices", summary="审核单选题并分配给一名学生")
+async def assign_choice(body: ChoiceReview, svc: LearningCoreSvc, admin: AdminUser):
+    return ok({"id": await svc.assign_choice(admin.sub, body)})
 
 
 # ── 任务编排（原 learning_orchestrator）─────────────────

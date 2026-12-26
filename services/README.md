@@ -27,7 +27,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 ## 对话协议
 
-升级依赖并备份数据库后运行 `alembic upgrade head`（版本 `b81ac6f2ad30`），再启动新后端并发布前端。本次新增可空 student_profiles.time_zone、learning_tasks.submitted_at 及索引，不回填旧任务。若从更早版本升级，`c71f04e8b812` 会扫描 messages，按 (created_at, id) 为严格交替、完整的旧会话补轮次；其他旧会话保留空编号。安排维护窗口，暂停消息写入，避免新旧后端混写。生产回退先停开关并保留新增字段和表；降到 `fa02e451e853` 丢弃时区与提交时间，降到 `e431d67ba099` 删除教学发布历史，降到 `d721a6ea71c1` 会丢弃排队作业，降到 `f42a9bcde104` 还会删除来源关联的偏好、摘要和候选。
+升级依赖并备份数据库后运行 `alembic upgrade head`（版本 `f2b12e806da1`），再启动新后端并发布前端。本次只新增 reviewed_choices，不给历史答题补分。存在审核记录时禁止降级删表，保留当前后端及迁移，按下文关闭查询开关。若从更早版本升级，`c71f04e8b812` 会扫描 messages，按 (created_at, id) 为严格交替、完整的旧会话补轮次；其他旧会话保留空编号。安排维护窗口，暂停消息写入，避免新旧后端混写。生产回退先停开关并保留新增字段和表；降到 `fa02e451e853` 丢弃时区与提交时间，降到 `e431d67ba099` 删除教学发布历史，降到 `d721a6ea71c1` 会丢弃排队作业，降到 `f42a9bcde104` 还会删除来源关联的偏好、摘要和候选。
 旧配置默认 `chat_completions`、上游流式开启、超时 60 秒、最大重试 2 次。
 回退应用保留新增表。降级到 `d2c3b571e830` 会删除工具验证和运行记录，仅用于可丢弃的测试库。
 
@@ -47,6 +47,14 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 5. 停用前先清空名单并保持开关开启，重启后确认没有 running、pending，排查 dead；再关闭开关重启。紧急停用直接关开关，待投递记录保留但暂停处理。
 
 本地回归：在 services 下用 Python 3.11+ 安装 requirements.txt，设置 DATABASE_URL 与 ZQ_TEST_DATABASE_URL 指向同一个**临时** PostgreSQL + pgvector 库，执行 `alembic upgrade head` 和 `python -m pytest -q tests`。不设置后者会跳过数据库集成测试。外部模型、存储、语音和 Trace 使用模拟响应。
+
+## 单选题核验
+
+1. 前置：学生账号有效、student_profiles.grade 为 grade_1 至 grade_12，教材已解析、未删除且年级范围匹配，知识点已关联章节和教材。缺少有效年级不允许分配。备份并迁移数据库后，先发后端，再更新管理端、H5、小程序。
+2. [练习题管理](../admin/src/pages/exercises/ChoiceReview.tsx)手动录入或选择模型生成的单选题，管理员逐题确认答案和解析。POST `/api/v1/admin/learning/choices` 保存一条自主学习任务与私有快照，模型输出及未审核题库资源不作为判分依据。重复分配会产生新任务；分配超时请先核对任务列表。
+3. 本人 GET `/api/v1/app/learning/choices` 分页获取试题，POST `/api/v1/app/learning/choices/{task_id}/submit` 仅收从 0 开始的 selected_index。未提交不返回答案和解析。服务端行锁下按快照判 0/100 分，重发相同选择返回原结果，不同选择返回 409。旧提交和管理员改分不能覆盖审核题。判分不写 mastery_records。Trace 事件 choice_assigned、choice_graded 不含正文和成绩。
+4. 助教查询：在下方自主练习试点的开关及名单基础上设置 `AGENT_VERIFIED_PRACTICE_ENABLED=true` 并重启，按本人本周或上周查询。运行类型 my_practice，本地判读，模型调用为 0。按核验总量统计，最多列 5 项、错题优先；拒绝将自报、旧成绩、未答和教师进度混入。关闭该开关仅退回提交记录口径，不影响已分配练习和答题。不要用不识别审核题的旧后端继续接收写入。
+5. 验收：在独立迁移测试库运行 `pytest -q tests/test_practice.py`；并发测试使用独立连接并提交事务。参考“一道答错、一道答对、另有一条自报满分”，问“我本周的数学练习错在哪？”应仅统计两道，显示错题所选项、正确项及审核解析，不猜测个人动机或长期能力。
 
 ## 自主练习提交记录试点
 

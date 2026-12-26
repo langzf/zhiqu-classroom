@@ -330,8 +330,10 @@ class TutorService:
             if scope:
                 if not scope.subject:
                     return ProgressAnswer("请指定练习学科，例如“我本周的数学练习情况”。", "missing_subject", 0)
+                from config import get_settings
+                tool = "my_practice" if get_settings().agent_verified_practice_enabled else "practice_submissions"
                 return await execute_pilot(self.db, self.student_id, conv.id, content,
-                                           "practice_submissions", None, None, practice_scope=scope)
+                                           tool, None, None, practice_scope=scope)
 
         if self.is_student and review_intent(content) and review_enabled(self.student_id):
             subject = self._subject(conv)

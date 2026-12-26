@@ -5,8 +5,9 @@ import {
 } from 'antd';
 import { EyeOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
-import type { GeneratedResource, KnowledgePoint } from '@zhiqu/shared';
-import { listExercises, generateExercises, listKnowledgePoints } from '@/api/content';
+import type { GeneratedResource } from '@zhiqu/shared';
+import { listExercises, generateExercises, exerciseTopics, type ExerciseTopic } from '@/api/content';
+import ChoiceReview from './ChoiceReview';
 import { EXERCISE_TYPE_LABELS } from '@zhiqu/shared';
 
 const { Title } = Typography;
@@ -21,6 +22,9 @@ interface GenForm {
 export default function ExerciseList() {
   const [data, setData] = useState<GeneratedResource[]>([]);
   const [loading, setLoading] = useState(false);
+  const [review, setReview] = useState<GeneratedResource | 'manual'>();
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
   const [typeFilter, setTypeFilter] = useState<string | undefined>(undefined);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewContent, setPreviewContent] = useState<unknown>(null);
@@ -28,21 +32,22 @@ export default function ExerciseList() {
   // Generate modal state
   const [genOpen, setGenOpen] = useState(false);
   const [genLoading, setGenLoading] = useState(false);
-  const [kpList, setKpList] = useState<KnowledgePoint[]>([]);
+  const [kpList, setKpList] = useState<ExerciseTopic[]>([]);
   const [kpLoading, setKpLoading] = useState(false);
   const [genForm] = Form.useForm<GenForm>();
 
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await listExercises({ exercise_type: typeFilter });
-      setData(res);
+      const res = await listExercises({ exercise_type: typeFilter, page });
+      setData(res.items);
+      setTotal(res.total);
     } catch {
       // handled by global error handler
     } finally {
       setLoading(false);
     }
-  }, [typeFilter]);
+  }, [typeFilter, page]);
 
   useEffect(() => {
     fetchData();
@@ -52,8 +57,7 @@ export default function ExerciseList() {
   const loadKps = useCallback(async (subject?: string) => {
     setKpLoading(true);
     try {
-      const res = await listKnowledgePoints({ subject, page: 1, page_size: 100 });
-      setKpList(res.items ?? []);
+      setKpList(await exerciseTopics(subject));
     } catch {
       setKpList([]);
     } finally {
@@ -99,16 +103,15 @@ export default function ExerciseList() {
   const columns: ColumnsType<GeneratedResource> = [
     {
       title: '资源类型',
-      dataIndex: 'resource_type',
+      dataIndex: ['content_json', 'exercise_type'],
       width: 140,
       render: (t: string) => {
-        const key = t.replace('exercise_', '') as keyof typeof EXERCISE_TYPE_LABELS;
-        return <Tag color="blue">{EXERCISE_TYPE_LABELS[key] ?? t}</Tag>;
+        return <Tag color="blue">{EXERCISE_TYPE_LABELS[t as keyof typeof EXERCISE_TYPE_LABELS] ?? '习题'}</Tag>;
       },
     },
     {
-      title: '知识点 ID',
-      dataIndex: 'knowledge_point_id',
+      title: '题目',
+      dataIndex: 'title',
       width: 280,
       ellipsis: true,
     },
@@ -120,8 +123,9 @@ export default function ExerciseList() {
     },
     {
       title: '操作',
-      width: 100,
+      width: 190,
       render: (_: unknown, record: GeneratedResource) => (
+        <Space>
         <Button
           type="link"
           icon={<EyeOutlined />}
@@ -129,21 +133,24 @@ export default function ExerciseList() {
         >
           查看
         </Button>
+        {record.content_json.exercise_type === 'choice' &&
+          <Button onClick={() => setReview(record)}>审核分配</Button>}
+        </Space>
       ),
     },
   ];
 
   return (
     <Card>
-      <Space style={{ marginBottom: 16, width: '100%', justifyContent: 'space-between' }}>
+      <Space wrap style={{ marginBottom: 16, width: '100%', justifyContent: 'space-between' }}>
         <Title level={4} style={{ margin: 0 }}>练习题管理</Title>
-        <Space>
+        <Space wrap>
           <Select
             allowClear
             placeholder="题型筛选"
             style={{ width: 160 }}
             value={typeFilter}
-            onChange={setTypeFilter}
+            onChange={value => { setPage(1); setTypeFilter(value); }}
             options={Object.entries(EXERCISE_TYPE_LABELS).map(([k, v]) => ({
               value: k,
               label: v,
@@ -152,6 +159,7 @@ export default function ExerciseList() {
           <Button icon={<ReloadOutlined />} onClick={fetchData}>
             刷新
           </Button>
+          <Button onClick={() => setReview('manual')}>录入单选题</Button>
           <Button
             type="primary"
             icon={<ThunderboltOutlined />}
@@ -167,8 +175,10 @@ export default function ExerciseList() {
         columns={columns}
         dataSource={data}
         loading={loading}
-        pagination={{ pageSize: 20 }}
+        scroll={{ x: 790 }}
+        pagination={{ pageSize: 20, current: page, total, showSizeChanger: false, onChange: setPage }}
       />
+      {review && <ChoiceReview resource={review === 'manual' ? undefined : review} close={() => setReview(undefined)} />}
 
       {/* Preview Modal */}
       <Modal
@@ -206,13 +216,15 @@ export default function ExerciseList() {
           >
             <Select
               showSearch
+              onSearch={loadKps}
+              filterOption={false}
               placeholder="选择或搜索知识点..."
               optionFilterProp="label"
               loading={kpLoading}
               notFoundContent={kpLoading ? '加载中...' : '暂无知识点'}
               options={kpList.map((kp) => ({
                 value: kp.id,
-                label: kp.title,
+                label: kp.book + ' · ' + kp.title,
               }))}
             />
           </Form.Item>

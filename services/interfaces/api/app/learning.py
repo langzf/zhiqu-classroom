@@ -5,7 +5,7 @@ from __future__ import annotations
 from uuid import UUID
 from typing import Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response
 
 from shared.response import ok, paged
 from interfaces.schemas.learning import (
@@ -14,10 +14,24 @@ from interfaces.schemas.learning import (
     LearningTaskOut, LearningTaskUpdate,
     MasteryRecordOut,
     StudySessionCreate, StudySessionOut,
+    ChoiceSubmission,
 )
-from interfaces.api.deps import CurrentUser, LearningSvc, LearningCoreSvc
+from interfaces.api.deps import CurrentUser, LearningSvc, LearningCoreSvc, StudentUser
 
 router = APIRouter(prefix="/api/v1/app/learning", tags=["app-learning"])
+
+
+@router.get("/choices", summary="我的审核单选题与已提交结果")
+async def my_choices(user: StudentUser, svc: LearningCoreSvc, response: Response,
+                     page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=30)):
+    response.headers["Cache-Control"] = "private, no-store"
+    items, total = await svc.list_choices(user.sub, page, page_size)
+    return paged(items, total=total, page=page, page_size=page_size)
+
+
+@router.post("/choices/{task_id}/submit", summary="提交单选题并由服务端核对")
+async def answer_choice(task_id: UUID, body: ChoiceSubmission, user: StudentUser, svc: LearningCoreSvc):
+    return ok(await svc.answer_choice(user.sub, task_id, body.selected_index))
 
 
 # ── 任务编排（学生视角）──────────────────────────────────

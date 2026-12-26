@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     debug: bool = False
     agent_progress_enabled: bool = False
     agent_practice_enabled: bool = False
+    agent_verified_practice_enabled: bool = False
     agent_skills_enabled: bool = False
     agent_skills_allowlist: str = ""
     agent_memory_enabled: bool = False

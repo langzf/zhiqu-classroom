@@ -37,5 +37,9 @@ Page({
 
   goChat() {
     wx.switchTab({ url: '/pages/chat/index' });
+  },
+
+  goPractice() {
+    wx.navigateTo({ url: '/pages/practice/index' });
   }
 });

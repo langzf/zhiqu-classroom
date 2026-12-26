@@ -227,6 +227,22 @@ class LearningTask(Base, TimestampMixin, SoftDeleteMixin):
     )
 
 
+class ReviewedChoice(Base):
+    """A private answer key, frozen at assignment. Only selected_index may change once."""
+    __tablename__ = "reviewed_choices"
+
+    task_id: Mapped[str] = mapped_column(UUID(as_uuid=False), ForeignKey("learning_tasks.id", ondelete="CASCADE"),
+                                         primary_key=True)
+    knowledge_point_id: Mapped[str] = mapped_column(UUID(as_uuid=False))
+    approved_by: Mapped[str] = mapped_column(UUID(as_uuid=False))
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    question: Mapped[str] = mapped_column(Text)
+    options: Mapped[list[str]] = mapped_column(JSONB)
+    correct_index: Mapped[int] = mapped_column(Integer)
+    explanation: Mapped[str] = mapped_column(Text)
+    selected_index: Mapped[Optional[int]] = mapped_column(Integer)
+
+
 class StudySession(Base, TimestampMixin):
     """学习会话 — 记录一段连续学习行为"""
 

@@ -5,9 +5,9 @@ from __future__ import annotations
 from uuid import UUID
 from typing import Optional
 
-from fastapi import APIRouter, Query, UploadFile, File
+from fastapi import APIRouter, Query
 
-from shared.response import ok, paged, paged
+from shared.response import ok, paged
 from interfaces.schemas.content import (
     TextbookCreate, TextbookUpdate, TextbookOut, TextbookDetail,
     ChapterTree,
@@ -112,11 +112,27 @@ async def generate_resource(
 
 # ── 习题 ──────────────────────────────────────────────
 
+@router.get("/exercise-topics", summary="可选练习知识点")
+async def exercise_topics(svc: ContentSvc, _admin: AdminUser, query: str = Query("", max_length=100)):
+    return ok([dict(row) for row in await svc.exercise_topics(query)])
+
+
+@router.get("/exercises", summary="待审核习题资源")
+async def exercises(svc: ContentSvc, _admin: AdminUser, exercise_type: str | None = None,
+                    knowledge_point_id: UUID | None = None,
+                    page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
+    rows, total = await svc.list_resources(resource_type="exercise", exercise_type=exercise_type,
+                                           knowledge_point_id=knowledge_point_id,
+                                           page=page, page_size=page_size)
+    return paged([ExerciseOut.model_validate(row).model_dump() for row in rows], total, page, page_size)
+
+
 @router.post("/exercises/generate", summary="AI 生成习题")
 async def generate_exercises(
     body: ExerciseGenerateRequest, svc: ExerciseSvc, _admin: AdminUser,
 ):
-    exercises = await svc.generate_exercises(body)
+    exercises = await svc.generate_exercises([str(body.knowledge_point_id)], count=body.count,
+                                             exercise_type=body.exercise_type, difficulty=body.difficulty)
     data = [ExerciseOut.model_validate(e).model_dump() for e in exercises]
     return ok(data)
 

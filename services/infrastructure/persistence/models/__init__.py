@@ -27,6 +27,7 @@ from infrastructure.persistence.models.learning import (
     TaskItem,
     TaskProgress,
     LearningTask,
+    ReviewedChoice,
     StudySession,
     MasteryRecord,
 )
@@ -77,6 +78,7 @@ __all__ = [
     "TaskItem",
     "TaskProgress",
     "LearningTask",
+    "ReviewedChoice",
     "StudySession",
     "MasteryRecord",
     # user

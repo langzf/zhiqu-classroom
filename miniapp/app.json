@@ -1,6 +1,7 @@
 {
   "pages": [
     "pages/home/index",
+    "pages/practice/index",
     "pages/chat/index",
     "pages/conversation/detail",
     "pages/profile/index",
