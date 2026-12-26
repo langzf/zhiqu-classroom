@@ -1,5 +1,6 @@
 import { Tabs } from 'antd';
-import { ApiOutlined, SettingOutlined, LinkOutlined } from '@ant-design/icons';
+import { ApiOutlined, SettingOutlined, LinkOutlined, ReadOutlined } from '@ant-design/icons';
+import TeachingSkills from './TeachingSkills';
 import ProviderList from './ProviderList';
 import ModelConfigList from './ModelConfigList';
 import SceneBindingList from './SceneBindingList';
@@ -25,6 +26,11 @@ const items = [
       <span><LinkOutlined /> 场景绑定</span>
     ),
     children: <SceneBindingList />,
+  },
+  {
+    key: 'skills',
+    label: <span><ReadOutlined /> 教学技能</span>,
+    children: <TeachingSkills />,
   },
 ];
 

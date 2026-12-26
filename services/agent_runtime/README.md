@@ -1,6 +1,8 @@
 # AI 助教只读运行时
 
-这里包含 P1 只读工具及 P2 的本地记忆规则，不是通用工具执行器。配置和验收见[服务端手册](../README.md)与[设计](../../docs/architecture/agent-runtime.md)。
+这里包含 P1 只读工具、P2 的本地记忆规则与[教学方法目录](teaching.py)，不是通用工具执行器。配置和验收见[服务端手册](../README.md)与[设计](../../docs/architecture/agent-runtime.md)。
+
+教学方法变更需增加新版本并保留旧定义以支持回退，按技能 ID 限制每次发布只选一个版本。适用学科和年级先过滤，显式选择、关键词、会话场景依次匹配，最多两个正文。目录只允许代码审核过的文本，不执行脚本，不授权工具。新增 ID 时同步更新 TutorContext、请求数量限制及样例测试。
 
 [记忆作业](../application/services/memory_jobs.py)在完整问答提交后独立核验来源，只生成候选。整理器不能覆盖用户确认的值。涉及异步消费、重试、并发或撤销时，使用可丢弃 PostgreSQL 运行[跨连接测试](../tests/test_memory_jobs.py)。
 

@@ -1,5 +1,7 @@
 # App（学生端）
 
+[新建会话](src/pages/ChatPage.tsx)可按服务端试点名单选择教学方法；受限方法需要先选年级。只提交方法 ID、适用学科及年级，不指定版本，不依赖记忆授权。接口不可用时仍可普通提问。
+
 学生课后学习入口：知识点学习、AI游戏、短视频、练习任务。
 
 学习记忆试点：[我的 → 学习记忆](src/components/MemorySettings.tsx) 管理学科偏好、到期时间和近期目标；[新对话](src/pages/ChatPage.tsx) 默认为自由问答，选择学科才带入 `context.subject`。偏好仅保存在[服务端](../services/README.md)，不写入浏览器存储或聊天正文。

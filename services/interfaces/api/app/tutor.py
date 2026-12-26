@@ -13,6 +13,7 @@ from fastapi import APIRouter, File, Header, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
 from application.services.tutor_requests import claim_send
+from application.services import teaching_releases
 from infrastructure.external.minio_client import download_file, upload_file
 from infrastructure.persistence.models import Message
 from shared.response import ok, paged
@@ -27,6 +28,12 @@ from interfaces.api.deps import CurrentUser, TutorSvc, VoiceSvc
 router = APIRouter(prefix="/api/v1/app/tutor", tags=["app-tutor"])
 log = structlog.get_logger(__name__)
 RequestKey = Annotated[str | None, Header(alias="Idempotency-Key", pattern=r"^[a-zA-Z0-9_-]{8,96}$")]
+
+
+@router.get("/skills", summary="当前学生可选择的教学方法")
+async def teaching_options(user: CurrentUser, svc: TutorSvc, response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    return ok(await teaching_releases.options(svc.db, user.sub) if user.role == "student" else [])
 
 
 async def _claim(svc, conv_id, key, kind, content):

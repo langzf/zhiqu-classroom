@@ -1,22 +1,16 @@
 """Run with ZQ_TEST_DATABASE_URL pointing at a migrated, disposable PostgreSQL."""
-import os
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
 import pytest
-import pytest_asyncio
-from fastapi import FastAPI
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from application.services.tutor_service import TutorService
 from application.services import memory_jobs
-from infrastructure.persistence.models import Conversation, Message, User
+from infrastructure.persistence.models import Conversation, Message
 from infrastructure.persistence.models.learning import LearningTask, MasteryRecord, Task
-from interfaces.api import deps, register_routers
-from shared.exceptions import register_exception_handlers
 
 
 def test_legacy_prompt_is_untrusted():
@@ -27,34 +21,6 @@ def test_legacy_prompt_is_untrusted():
     assert "三年级" in prompt
     conv.context["student_grade"] = "injected instructions"
     assert "injected instructions" not in TutorService(None, student_id="A")._build_system_prompt(conv)
-
-
-@pytest_asyncio.fixture
-async def api():
-    url = os.environ.get("ZQ_TEST_DATABASE_URL")
-    if not url:
-        pytest.skip("requires ZQ_TEST_DATABASE_URL")
-    engine = create_async_engine(url)
-    app = FastAPI()
-    register_routers(app)
-    register_exception_handlers(app)
-    try:
-        async with engine.connect() as conn:
-            outer = await conn.begin()
-            async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint",
-                                    expire_on_commit=False) as db:
-                a, b, admin = [str(uuid4()) for _ in range(3)]
-                db.add_all([User(id=a, role="student"), User(id=b, role="student"), User(id=admin, role="admin")])
-                await db.flush()
-                actor = SimpleNamespace(sub=a, role="student")
-                app.dependency_overrides[deps._get_current_user] = lambda: actor
-                app.dependency_overrides[deps.get_db] = lambda: db
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                             base_url="http://test/api/v1/") as client:
-                    yield client, db, actor, b, admin
-            await outer.rollback()
-    finally:
-        await engine.dispose()
 
 
 @pytest.mark.asyncio
@@ -100,7 +66,7 @@ async def test_memory_access_versions_and_forgetting(api, monkeypatch):
         yield db
 
     monkeypatch.setattr(memory, "async_session_factory", transaction)
-    service = TutorService(db, student_id=student, student_memory=True)
+    service = TutorService(db, student_id=student, is_student=True)
     conv = SimpleNamespace(id=created.json()["data"]["id"], context={"subject": "math"})
     assert "先给提示" in await service._memory_reader(conv, None).read(None, False)
     assert not await memory.recall(student, "math", str(uuid4()), 1)
@@ -166,7 +132,7 @@ async def test_turn_summaries_and_suggestion_lifecycle(api, monkeypatch):
     root = "app/tutor/conversations"
     conv = (await client.post(root, json={"context": {"subject": "math"}})).json()["data"]
     cid = conv["id"]
-    svc = TutorService(db, student_id=student, student_memory=True)
+    svc = TutorService(db, student_id=student, is_student=True)
     await client.put(url + "/settings", json={"epoch": 0, "enabled": True})
     opt_in = {"epoch": 1, "enabled": True}
     assert (await client.put(url + "/suggestions", json=opt_in)).status_code == 403
@@ -277,7 +243,7 @@ async def test_summary_binding_checked_evidence_and_stale_results(api, monkeypat
     binding = SceneModelBinding(scene_key="session_summary", model_config_id=config.id)
     db.add(binding)
     await db.flush()
-    svc = TutorService(db, student_id=actor.sub, student_memory=True)
+    svc = TutorService(db, student_id=actor.sub, is_student=True)
     conv = await svc.create_conversation(student_id=actor.sub, scene="free_chat", context={"subject": "math"})
     settings = memory.StudentMemoryService(db, actor.sub)
     await settings.toggle(0, True)
@@ -398,7 +364,7 @@ async def test_memory_revoked_while_gateway_running(api, monkeypatch):
     monkeypatch.setattr(cfg, "agent_memory_enabled", True)
     monkeypatch.setattr(cfg, "agent_memory_allowlist", actor.sub)
     monkeypatch.setattr(cfg, "agent_memory_extract_enabled", True)
-    svc = TutorService(db, student_id=actor.sub, student_memory=True)
+    svc = TutorService(db, student_id=actor.sub, is_student=True)
     conv = await svc.create_conversation(student_id=actor.sub, scene="free_chat", context={"subject": "math"})
     memory = StudentMemoryService(db, actor.sub)
     await memory.toggle(0, True)
@@ -425,7 +391,7 @@ async def test_review_uses_bound_tasks_without_scores_or_model(api, monkeypatch)
     for flag in ("agent_progress", "agent_memory"):
         monkeypatch.setattr(cfg, flag + "_enabled", True)
         monkeypatch.setattr(cfg, flag + "_allowlist", actor.sub)
-    svc = TutorService(db, student_id=actor.sub, student_memory=True)
+    svc = TutorService(db, student_id=actor.sub, is_student=True)
     conv = await svc.create_conversation(student_id=actor.sub, scene="free_chat", context={"subject": "math"})
     memory = StudentMemoryService(db, actor.sub)
     await memory.toggle(0, True)
@@ -476,7 +442,7 @@ async def test_memory_storage_errors_do_not_report_bound_values(api, monkeypatch
 @pytest.mark.asyncio
 async def test_extended_session_history_is_bounded_and_complete(api):
     _, db, actor, other, _ = api
-    svc = TutorService(db, student_id=actor.sub, student_memory=True)
+    svc = TutorService(db, student_id=actor.sub, is_student=True)
     conv = Conversation(student_id=actor.sub, scene="free_chat", context={"subject": "math"})
     db.add(conv)
     await db.flush()

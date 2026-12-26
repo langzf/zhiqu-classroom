@@ -95,7 +95,7 @@ def _prompt_svc(db: DbSession) -> PromptService:
     return PromptService(db=db)
 
 def _tutor_svc(db: DbSession, user: CurrentUser) -> TutorService:
-    return TutorService(db=db, student_id=user.sub, student_memory=user.role == "student")
+    return TutorService(db=db, student_id=user.sub, is_student=user.role == "student")
 
 
 def _admin_tutor_svc(db: DbSession, user: AdminUser) -> TutorService:

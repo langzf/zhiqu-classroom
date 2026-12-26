@@ -22,6 +22,7 @@ from shared.exceptions import ConflictError, ForbiddenError, NotFoundError, Vali
 from shared.tutor_context import TutorContext
 from application.services.memory_turns import capture_epoch, forget_conversation, project_turn
 from application.services.student_memory import available, recall
+from application.services import teaching_releases
 
 logger = structlog.get_logger()
 
@@ -78,13 +79,13 @@ def _needs_chinese_retry(text: str) -> bool:
 class TutorService:
     """AI Tutor 核心服务"""
 
-    def __init__(self, db: AsyncSession, *, student_id: str | None, student_memory: bool = False) -> None:
+    def __init__(self, db: AsyncSession, *, student_id: str | None, is_student: bool = False) -> None:
         self.db = db
         self.student_id = student_id  # None only for the admin dependency
-        self.student_memory = student_memory
+        self.is_student = is_student
 
     def _subject(self, conv):
-        if not self.student_memory or not available(self.student_id):
+        if not self.is_student or not available(self.student_id):
             return None
         return TutorContext.from_stored(conv.context).get("subject")
 
@@ -305,7 +306,7 @@ class TutorService:
             content=ai_reply["content"],
             token_count=ai_reply.get("token_count"),
             model_name=ai_reply.get("model_name"),
-            metadata_={"message_type": "text", "tts_status": "skipped"},
+            metadata_={"message_type": "text", "tts_status": "skipped", **ai_reply.get("teaching", {})},
         )
         await self._publish_pair(user_msg, assistant_msg, subject, epoch)
 
@@ -322,7 +323,7 @@ class TutorService:
         from application.services.agent_pilot import execute_pilot
         from application.services.review_coach import review_enabled, review_intent
 
-        if self.student_memory and review_intent(content) and review_enabled(self.student_id):
+        if self.is_student and review_intent(content) and review_enabled(self.student_id):
             subject = self._subject(conv)
             if not subject:
                 return "请在学科对话中提问，或告诉我想复习的章节。"
@@ -365,13 +366,6 @@ class TutorService:
             return {"content": review, "token_count": None, "model_name": None}
         resolved = await ModelConfigService(self.db, get_settings()).resolve_model("tutor_chat")
 
-        # 2. 构建 system prompt
-        system_prompt = self._build_system_prompt(
-            conv,
-            user_content,
-            response_language=response_language,
-        )
-
         history = await self._load_history(conv.id, extended=bool(self._subject(conv)))
         reader = self._memory_reader(conv, resolved)
 
@@ -380,6 +374,7 @@ class TutorService:
             progress = await self._pilot_reply(conv, user_content, resolved, llm)
             if progress is not None:
                 return {"content": progress, "token_count": None, "model_name": resolved.model_name}
+            system_prompt, teaching = await self._turn_prompt(conv, user_content, resolved, response_language)
             result = await llm.chat(
                 user_content=user_content,
                 system_prompt=system_prompt,
@@ -422,6 +417,7 @@ class TutorService:
                 "content": result.content,
                 "token_count": result.total_tokens,
                 "model_name": result.model_name,
+                "teaching": teaching,
             }
 
         except ModelCallError as exc:
@@ -431,11 +427,18 @@ class TutorService:
         finally:
             await llm.close()
 
+    async def _turn_prompt(self, conv, content, model, language=None):
+        section, meta = "", {}
+        if self.is_student:
+            section, meta = await teaching_releases.resolve(self.db, self.student_id, conv, content, model)
+        return self._build_system_prompt(conv, content, language, section), meta
+
     def _build_system_prompt(
         self,
         conv: Conversation,
         user_content: str | None = None,
         response_language: str | None = None,
+        teaching: str = "",
     ) -> str:
         """根据会话场景构建 system prompt"""
         # 基础人设
@@ -493,7 +496,7 @@ class TutorService:
         context_line = f"\n学生信息：{ctx_str}" if ctx_str else ""
 
         return (
-            f"{base}\n{scene_instruction}{context_line}"
+            f"{base}\n{scene_instruction}{context_line}{teaching}"
             f"{_language_instruction(user_content, response_language)}"
         )
 
@@ -587,6 +590,7 @@ class TutorService:
         llm = None
         model_name = None
         full_content = []
+        teaching = {}
         token_count = 0
         try:
             progress = await self._local_review(conv, content)
@@ -601,9 +605,10 @@ class TutorService:
                 full_content.append(progress)
                 token_count = None
             else:
+                prompt, teaching = await self._turn_prompt(conv, content, resolved)
                 async for chunk in llm.chat_stream(
                     user_content=content,
-                    system_prompt=self._build_system_prompt(conv, content),
+                    system_prompt=prompt,
                     memory_reader=reader,
                     history=history,
                     temperature=resolved.temperature,
@@ -639,7 +644,7 @@ class TutorService:
                            role="user", content=content, metadata_={"input_source": input_source})
         answer = Message(id=str(generate_uuid7()), conversation_id=conversation_id,
                          role="assistant", content="".join(full_content),
-                         token_count=token_count, model_name=model_name)
+                         token_count=token_count, model_name=model_name, metadata_=teaching)
         try:
             await self._publish_pair(question, answer, subject, epoch)
             if claim:

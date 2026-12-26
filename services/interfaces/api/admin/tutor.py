@@ -7,6 +7,8 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from application.services.agent_delivery import agent_lifespan
+from application.services import teaching_releases
+from interfaces.schemas.teaching import TeachingPreview, TeachingRelease
 from infrastructure.persistence.models.agent import AgentRun
 from shared.response import ok, paged
 from interfaces.schemas.tutor import (
@@ -20,6 +22,21 @@ from interfaces.schemas.tutor import (
 from interfaces.api.deps import AdminUser, AdminTutorSvc as TutorSvc, DbSession
 
 router = APIRouter(prefix="/api/v1/admin/tutor", tags=["admin-tutor"], lifespan=agent_lifespan)
+
+
+@router.get("/skills", summary="已审核教学技能与发布历史")
+async def teaching_overview(db: DbSession, user: AdminUser):
+    return ok(await teaching_releases.overview(db))
+
+
+@router.post("/skills/preview", summary="本地试匹配，不调用模型")
+async def preview_skills(data: TeachingPreview, user: AdminUser):
+    return ok(teaching_releases.preview(data))
+
+
+@router.post("/skills/releases", summary="审核发布、停用或回退教学技能")
+async def release_skills(data: TeachingRelease, db: DbSession, user: AdminUser):
+    return ok(await teaching_releases.release(db, user.sub, data))
 
 
 @router.get("/runs", summary="查询只读试点的执行和日志投递状态")

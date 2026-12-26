@@ -22,6 +22,7 @@ global.wx = {
     if (!req.url.includes('/app/tutor/')) return;
     sent.push(req);
     let data = state;
+    if (req.url.endsWith('/skills')) data = state.skills || [];
     if (req.url.endsWith('/subjects')) data = state.enabled ? state.subjects : {};
     if (req.url.endsWith('/conversations')) data = { id: 'test', items: [] };
     req.success({ statusCode: 200, data: { code: 0, data } });
@@ -85,7 +86,7 @@ test('a proposed replacement displays the old value and sends only the decision 
   assert.deepEqual(sent.at(-1).data, { epoch: 5, accept: false });
 });
 
-test('chat fetches only subject names and sends no preferences or owner ID', async () => {
+test('chat fetches subject names and sends no preferences or owner ID', async () => {
   state = { enabled: true, subjects: { math: '数学' } };
   chat.onShow();
   await new Promise(resolve => setImmediate(resolve));
@@ -99,4 +100,20 @@ test('chat fetches only subject names and sends no preferences or owner ID', asy
   chat.onShow();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(chat.data.subjects, []);
+});
+
+test('teaching selection works without memory and clears grade on reset', async () => {
+  state = { enabled: false, skills: [{ id: 'guided_math', title: '数学引导', subject: 'math', grades: [3, 4] }] };
+  chat.onShow();
+  await new Promise(resolve => setImmediate(resolve));
+  chat.selectMethod(change(1));
+  const before = sent.length;
+  await chat.createConversation();
+  assert.equal(sent.length, before);
+  chat.selectGrade(change(2));
+  await chat.createConversation();
+  assert.deepEqual(sent.at(-1).data.context, { subject: 'math', student_grade: 4, teaching_skill: 'guided_math' });
+  chat.selectMethod(change(0));
+  await chat.createConversation();
+  assert.equal(sent.at(-1).data.context, undefined);
 });

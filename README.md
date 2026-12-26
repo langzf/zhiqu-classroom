@@ -148,7 +148,7 @@ curl http://localhost:8000/health
 |------|------|
 | [MVP 范围](docs/MVP-SCOPE.md) | 5 大核心功能、不做清单 |
 | [系统架构](docs/architecture/system-overview.md) | 分层设计、模块拓扑 |
-| [教育智能体运行时](docs/architecture/agent-runtime.md) | P0 基线、P1 只读试点、P2 学习记忆试点；[试点运行手册](services/README.md) |
+| [教育智能体运行时](docs/architecture/agent-runtime.md) | P0 基线、P1 只读试点、P2 学习记忆和版本化教学技能；[试点运行手册](services/README.md) |
 | [服务设计](docs/architecture/service-detail.md) | 4 个模块的职责与接口 |
 | [数据模型](docs/data-model/README.md) | 3 域 ~12 张表的 DDL |
 | [API 接口](docs/api/README.md) | MVP 核心接口定义 |

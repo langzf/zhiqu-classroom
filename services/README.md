@@ -27,7 +27,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 ## 对话协议
 
-升级依赖并备份数据库后运行 `alembic upgrade head`（版本 `e431d67ba099`），再启动新后端并发布前端。本次新增 memory_jobs 和 memory_settings.last_organized_at，不扫描历史消息。若从更早版本升级，`c71f04e8b812` 会扫描 messages，按 (created_at, id) 为严格交替、完整的旧会话补轮次；其他旧会话保留空编号。安排维护窗口，暂停消息写入，避免新旧后端混写。生产回退先停开关并保留新表；降级到 `d721a6ea71c1` 会丢弃排队作业，降到 `f42a9bcde104` 还会删除来源关联的偏好、摘要和候选。
+升级依赖并备份数据库后运行 `alembic upgrade head`（版本 `fa02e451e853`），再启动新后端并发布前端。本次只新增 agent_versions，不自动发布。若从更早版本升级，`c71f04e8b812` 会扫描 messages，按 (created_at, id) 为严格交替、完整的旧会话补轮次；其他旧会话保留空编号。安排维护窗口，暂停消息写入，避免新旧后端混写。生产回退先停开关并保留新表；降到 `e431d67ba099` 删除教学发布历史，降到 `d721a6ea71c1` 会丢弃排队作业，降到 `f42a9bcde104` 还会删除来源关联的偏好、摘要和候选。
 旧配置默认 `chat_completions`、上游流式开启、超时 60 秒、最大重试 2 次。
 回退应用保留新增表。降级到 `d2c3b571e830` 会删除工具验证和运行记录，仅用于可丢弃的测试库。
 
@@ -47,6 +47,14 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 5. 停用前先清空名单并保持开关开启，重启后确认没有 running、pending，排查 dead；再关闭开关重启。紧急停用直接关开关，待投递记录保留但暂停处理。
 
 本地回归：在 services 下用 Python 3.11+ 安装 requirements.txt，设置 DATABASE_URL 与 ZQ_TEST_DATABASE_URL 指向同一个**临时** PostgreSQL + pgvector 库，执行 `alembic upgrade head` 和 `python -m pytest -q tests`。不设置后者会跳过数据库集成测试。外部模型、存储、语音和 Trace 使用模拟响应。
+
+## 教学技能试点
+
+1. 在[管理端](../admin/README.md)显式绑定启用的 tutor_chat 模型，检查网关与场景参数。管理端可在试点开关关闭时预览、测试规则及审核发布。仅回退到默认模型不满足技能准入。
+2. 设置 `AGENT_SKILLS_ENABLED=true`、`AGENT_SKILLS_ALLOWLIST=学生UUID,另一学生UUID` 后重启后端。默认关闭、空名单不放行，与记忆及工具独立。先小范围验证。学生 GET `/api/v1/app/tutor/skills` 仅返回可用方法、学科和年级范围，未开放返回空数组。
+3. 发布数学引导 v2，在 H5 或小程序选「数学引导」、4 年级，新建会话并问「为什么需要通分」。测试同步、语音与 SSE；检查助教消息 metadata 的 teaching_version、teaching_skills 和 Trace 事件 teaching_selected。切换版本后下一轮重新取配置，已完成的请求重放不重算。普通聊天不额外调用模型，工具查询和管理端聊天不加载教学方法。
+4. [发布服务](application/services/teaching_releases.py)固定技能摘要、模型配置及场景参数，不保存密钥或提示正文。模型、网关版本、参数或技能内容变化后不再匹配时，仅停用教学增强，需重新审核。排查 teaching_version_stale、teaching_binding_error、teaching_skipped；发布查 teaching_release 并以数据库历史为准。紧急停用可在管理端操作或关闭开关重启。仅可回退兼容版本，不回滚模型或历史聊天。
+5. 仅在独立空测试库运行 `pytest -q tests/test_teaching.py`，并发测试会提交独立事务。发布前另核验真实模型回答、语音、Trace 可查性及延迟，规则预览不能替代真实问答。
 
 ## 学习记忆试点
 

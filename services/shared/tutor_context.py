@@ -13,6 +13,7 @@ class TutorContext(BaseModel):
 
     task_id: UUID | None = None
     subject: Subject | None = None
+    teaching_skill: Literal["guided_math", "homework_hint", "error_review", "review_plan"] | None = None
     chapter_id: UUID | None = None
     knowledge_point_ids: list[UUID] | None = Field(None, max_length=20)
     difficulty: int | None = Field(None, ge=1, le=5, strict=True)

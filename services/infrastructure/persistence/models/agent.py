@@ -2,10 +2,23 @@
 from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, Index, String, func, text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, generate_uuid7
+
+
+class AgentVersion(Base):
+    """Append-only releases; the latest version also records disable/rollback."""
+    __tablename__ = "agent_versions"
+    agent_key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    version: Mapped[int] = mapped_column(primary_key=True)
+    action: Mapped[str] = mapped_column(String(12))
+    source_version: Mapped[int | None]
+    manifest: Mapped[dict] = mapped_column(JSONB)
+    checksum: Mapped[str] = mapped_column(String(64))
+    approved_by: Mapped[str] = mapped_column(UUID(as_uuid=False))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AgentRun(Base):

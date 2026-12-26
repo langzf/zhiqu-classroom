@@ -9,8 +9,23 @@ export function listConversations(params: { scene?: string; page?: number; page_
   return client.get<ApiResponse<PaginatedData<Conversation>>>('/app/tutor/conversations', { params }).then(unwrapPaged);
 }
 
+export interface TeachingOption {
+  id: string;
+  title: string;
+  subject: string | null;
+  grades: number[];
+}
+
+export async function teachingOptions() {
+  return unwrap(await client.get<ApiResponse<TeachingOption[]>>('/app/tutor/skills'));
+}
+
 /** 创建对话 */
-export function createConversation(data: { title?: string; scene?: string; context?: { subject: string } }) {
+export function createConversation(data: {
+  title?: string;
+  scene?: string;
+  context?: { subject?: string; teaching_skill?: string; student_grade?: number };
+}) {
   return client.post<ApiResponse<Conversation>>('/app/tutor/conversations', data).then(unwrap);
 }
 

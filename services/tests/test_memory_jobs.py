@@ -47,7 +47,7 @@ async def queue(monkeypatch):
 
 
 async def send(db, owner, content="以后先给提示"):
-    service = TutorService(db, student_id=owner, student_memory=True)
+    service = TutorService(db, student_id=owner, is_student=True)
     conv = await service.create_conversation(student_id=owner, scene="free_chat", context={"subject": "math"})
     question, _ = await service.send_message(conv.id, content)
     return question
