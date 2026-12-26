@@ -258,13 +258,20 @@ class ContentService:
             for row in rows
         ]
 
+    @staticmethod
+    def visible_grade_ranges(grade):
+        if not re.fullmatch(r"grade_([1-9]|1[0-2])", grade or ""):
+            return []
+        level = int(grade.split("_")[1])
+        ranges = [f"grade_{a}-grade_{b}" for a in range(1, level+1) for b in range(level, 13)]
+        return [grade, *ranges]
+
     async def student_directory(self, student_id: str, query: str) -> list[dict] | None:
         """Restrict the pilot to an explicit grade and completed catalog entries."""
         grade = await self.db.scalar(select(StudentProfile.grade).where(StudentProfile.user_id == student_id))
-        if not re.fullmatch(r"grade_([1-9]|1[0-2])", grade or ""):
+        ranges = self.visible_grade_ranges(grade)
+        if not ranges:
             return None
-        level = int(grade.split("_")[1])
-        ranges = [f"grade_{a}-grade_{b}" for a in range(1, level+1) for b in range(level, 13)]
         stmt = (
             select(KnowledgePoint.id, KnowledgePoint.title, Chapter.title, Textbook.title)
             .select_from(KnowledgePoint)
@@ -272,7 +279,7 @@ class ContentService:
             .join(Textbook, Textbook.id == Chapter.textbook_id)
             .where(
                 Textbook.deleted_at.is_(None), Textbook.parse_status == "completed",
-                Textbook.grade_range.in_([grade, *ranges]),
+                Textbook.grade_range.in_(ranges),
                 KnowledgePoint.title.icontains(query, autoescape=True),
             )
             .order_by(Textbook.id, Chapter.sort_order, KnowledgePoint.id)

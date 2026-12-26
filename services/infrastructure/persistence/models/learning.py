@@ -189,6 +189,7 @@ class LearningTask(Base, TimestampMixin, SoftDeleteMixin):
     __table_args__ = (
         Index("idx_lt_student", "student_id"),
         Index("idx_lt_status", "status"),
+        Index("ix_lt_student_submitted", "student_id", "submitted_at"),
     )
 
     id: Mapped[str] = mapped_column(
@@ -203,6 +204,7 @@ class LearningTask(Base, TimestampMixin, SoftDeleteMixin):
     title: Mapped[str] = mapped_column(
         String(200), nullable=False, comment="任务标题"
     )
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     task_type: Mapped[str] = mapped_column(
         String(30), nullable=False, default="exercise",
         comment="类型: exercise|reading|review",

@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     app_version: str = "0.1.0"
     debug: bool = False
     agent_progress_enabled: bool = False
+    agent_practice_enabled: bool = False
     agent_skills_enabled: bool = False
     agent_skills_allowlist: str = ""
     agent_memory_enabled: bool = False

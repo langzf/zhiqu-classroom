@@ -1,4 +1,4 @@
-"""Authenticated adapters for the two read-only pilot intents."""
+"""Authenticated adapters for read-only pilot intents."""
 import asyncio
 import re
 from datetime import datetime, timezone
@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from agent_runtime.catalog import catalog_query, directory_answer
 from agent_runtime.progress import ProgressAnswer, is_progress_question, run_progress, run_read_only, unsupported_progress_scope
 from application.services.review_coach import review_answer, review_enabled
+from application.services.practice_review import submission_answer
 from application.services.content_service import ContentService
 from application.services.learning_core_service import LearningCoreService
 from application.services.tool_probe import tool_readiness
@@ -34,7 +35,8 @@ def pilot_intent(content, student_id):
     return None
 
 
-async def execute_pilot(db, student_id, conversation_id, content, tool, resolved, model, *, subject=None):
+async def execute_pilot(db, student_id, conversation_id, content, tool, resolved, model, *, subject=None,
+                        practice_scope=None):
     started = monotonic()
     trace_id = trace_id_var.get()
     if not re.fullmatch("[A-Za-z0-9_-]{1,128}", trace_id):
@@ -48,7 +50,7 @@ async def execute_pilot(db, student_id, conversation_id, content, tool, resolved
         raise ConflictError("当前会话仍在处理上一条请求")
     await db.commit()
     try:
-        ready = tool != "review_plan" and (await tool_readiness(db, resolved))["ready"]
+        ready = tool in ("my_progress", "search_kp") and (await tool_readiness(db, resolved))["ready"]
         await db.commit()
 
         async def counts():
@@ -62,7 +64,10 @@ async def execute_pilot(db, student_id, conversation_id, content, tool, resolved
             count = len(rows or [])
             return {"matches": count}, str(count), directory_answer(rows)
 
-        if tool == "review_plan" and review_enabled(student_id):
+        if tool == "practice_submissions":
+            async with asyncio.timeout(3):
+                result = await submission_answer(db, student_id, practice_scope)
+        elif tool == "review_plan" and review_enabled(student_id):
             async with asyncio.timeout(3):
                 answer = await review_answer(db, student_id, subject)
             result = ProgressAnswer(answer, "local_task_records", 0)
@@ -88,7 +93,7 @@ async def execute_pilot(db, student_id, conversation_id, content, tool, resolved
 
     # Completion and chat messages are committed together by the caller.
     await finish_run(db, run_id, started, "completed", result.outcome, result.turns)
-    return result.text
+    return result
 
 
 async def finish_run(db, run_id, started, status, outcome, turns):

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import noload
 
 from agent_runtime.context_budget import TurnContext
+from agent_runtime.progress import ProgressAnswer
 from agent_runtime.memory_rules import preference
 from infrastructure.persistence.models import Conversation, Message
 from infrastructure.persistence.models.base import generate_uuid7
@@ -268,7 +269,7 @@ class TutorService:
         question.turn_seq = answer.turn_seq = seq
         self.db.add_all([question, answer])
         await self.db.flush()
-        if subject:
+        if subject and not (answer.metadata_ or {}).get("local_query"):
             await project_turn(self.db, self.student_id, subject, epoch, question, answer)
 
     async def send_message(
@@ -306,7 +307,7 @@ class TutorService:
             content=ai_reply["content"],
             token_count=ai_reply.get("token_count"),
             model_name=ai_reply.get("model_name"),
-            metadata_={"message_type": "text", "tts_status": "skipped", **ai_reply.get("teaching", {})},
+            metadata_={"message_type": "text", "tts_status": "skipped", **ai_reply.get("metadata", {})},
         )
         await self._publish_pair(user_msg, assistant_msg, subject, epoch)
 
@@ -322,11 +323,20 @@ class TutorService:
     async def _local_review(self, conv, content):
         from application.services.agent_pilot import execute_pilot
         from application.services.review_coach import review_enabled, review_intent
+        from application.services import practice_review
+
+        if self.is_student and practice_review.enabled(self.student_id):
+            scope = practice_review.scope_for(content, TutorContext.from_stored(conv.context).get("subject"))
+            if scope:
+                if not scope.subject:
+                    return ProgressAnswer("请指定练习学科，例如“我本周的数学练习情况”。", "missing_subject", 0)
+                return await execute_pilot(self.db, self.student_id, conv.id, content,
+                                           "practice_submissions", None, None, practice_scope=scope)
 
         if self.is_student and review_intent(content) and review_enabled(self.student_id):
             subject = self._subject(conv)
             if not subject:
-                return "请在学科对话中提问，或告诉我想复习的章节。"
+                return ProgressAnswer("请在学科对话中提问，或告诉我想复习的章节。", "missing_subject", 0)
             return await execute_pilot(self.db, self.student_id, conv.id, content, "review_plan",
                                        None, None, subject=subject)
         return None
@@ -334,12 +344,15 @@ class TutorService:
     async def _pilot_reply(self, conv, content, resolved, llm):
         from application.services.agent_pilot import execute_pilot, pilot_intent
 
+        if not self.is_student:
+            return None
         tool = pilot_intent(content, self.student_id)
         if not tool:
             return None
         if tool == "unsupported_progress_scope":
             return "暂不支持按时间范围统计任务进度，目前只能查询全部自主学习任务的完成情况。"
-        return await execute_pilot(self.db, self.student_id, conv.id, content, tool, resolved, llm)
+        result = await execute_pilot(self.db, self.student_id, conv.id, content, tool, resolved, llm)
+        return result.text
 
     async def _call_llm(
         self,
@@ -363,7 +376,8 @@ class TutorService:
 
         review = await self._local_review(conv, user_content)
         if review is not None:
-            return {"content": review, "token_count": None, "model_name": None}
+            return {"content": review.text, "token_count": None, "model_name": None,
+                    "metadata": review.local_metadata()}
         resolved = await ModelConfigService(self.db, get_settings()).resolve_model("tutor_chat")
 
         history = await self._load_history(conv.id, extended=bool(self._subject(conv)))
@@ -417,7 +431,7 @@ class TutorService:
                 "content": result.content,
                 "token_count": result.total_tokens,
                 "model_name": result.model_name,
-                "teaching": teaching,
+                "metadata": teaching,
             }
 
         except ModelCallError as exc:
@@ -507,7 +521,15 @@ class TutorService:
         from infrastructure.external.llm_client import ChatMessage
 
         fallback = "抱歉，AI 暂时无法响应，请稍后再试。"
-        stmt = select(Message.role, Message.content, Message.turn_seq).where(Message.conversation_id == conversation_id)
+        # Keep local academic evidence and its question out of later gateway calls.
+        local_turns = select(Message.turn_seq).where(
+            Message.conversation_id == conversation_id, Message.turn_seq.is_not(None),
+            Message.role == "assistant", Message.metadata_["local_query"].astext == "true",
+        ).correlate(None)
+        stmt = select(Message.role, Message.content, Message.turn_seq).where(
+            Message.conversation_id == conversation_id,
+            Message.turn_seq.is_(None) | Message.turn_seq.not_in(local_turns),
+        )
         if extended:
             stmt = stmt.join(Conversation).where(
                 Conversation.student_id == self.student_id, Conversation.deleted_at.is_(None),
@@ -590,10 +612,13 @@ class TutorService:
         llm = None
         model_name = None
         full_content = []
-        teaching = {}
+        reply_meta = {}
         token_count = 0
         try:
-            progress = await self._local_review(conv, content)
+            local = await self._local_review(conv, content)
+            progress = local.text if local else None
+            if local:
+                reply_meta = local.local_metadata()
             if progress is None:
                 history = await self._load_history(conv.id, extended=bool(subject))
                 resolved = await ModelConfigService(self.db, get_settings()).resolve_model("tutor_chat")
@@ -605,7 +630,7 @@ class TutorService:
                 full_content.append(progress)
                 token_count = None
             else:
-                prompt, teaching = await self._turn_prompt(conv, content, resolved)
+                prompt, reply_meta = await self._turn_prompt(conv, content, resolved)
                 async for chunk in llm.chat_stream(
                     user_content=content,
                     system_prompt=prompt,
@@ -644,7 +669,7 @@ class TutorService:
                            role="user", content=content, metadata_={"input_source": input_source})
         answer = Message(id=str(generate_uuid7()), conversation_id=conversation_id,
                          role="assistant", content="".join(full_content),
-                         token_count=token_count, model_name=model_name, metadata_=teaching)
+                         token_count=token_count, model_name=model_name, metadata_=reply_meta)
         try:
             await self._publish_pair(question, answer, subject, epoch)
             if claim:

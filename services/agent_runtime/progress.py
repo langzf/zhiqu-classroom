@@ -41,6 +41,10 @@ class ProgressAnswer:
     text: str
     outcome: str
     turns: int
+    evidence: tuple[str, ...] = ()
+
+    def local_metadata(self):
+        return {"local_query": True, "source_task_ids": list(self.evidence)}
 
 
 async def run_read_only(model: Model, tool: dict, read: Callable[[], Awaitable[tuple[dict, str, str]]],

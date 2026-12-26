@@ -14,6 +14,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.exceptions import NotFoundError, ValidationError
+from infrastructure.persistence.models import Chapter, KnowledgePoint, StudentProfile, Textbook, User
+from application.services.content_service import ContentService
 
 from infrastructure.persistence.models.learning import (
     LearningTask,
@@ -131,12 +133,13 @@ class LearningCoreService:
         if task.status not in ("pending", "in_progress"):
             raise ValidationError("当前任务不可提交")
         task.status = "completed"
+        task.submitted_at = datetime.now(timezone.utc)
         task.config = {
             **(task.config or {}),
             "score": score,
             "score_source": "self_reported",
             "answer_snapshot": answer_snapshot,
-            "completed_at": datetime.now(timezone.utc).isoformat(),
+            "completed_at": task.submitted_at.isoformat(),
         }
         await self.db.flush()
         await self.db.refresh(task)
@@ -277,6 +280,36 @@ class LearningCoreService:
         )
         total, completed = (await self.db.execute(stmt)).one()
         return total, completed
+
+    async def practice_profile(self, student_id):
+        return (await self.db.execute(
+            select(StudentProfile.grade, StudentProfile.time_zone)
+            .join(User, User.id == StudentProfile.user_id)
+            .where(User.id == student_id, User.role == "student", User.is_active.is_(True),
+                   User.deleted_at.is_(None))
+        )).one_or_none()
+
+    async def practice_records(self, student_id, grade, subjects, start, end):
+        ranges = ContentService.visible_grade_ranges(grade)
+        if not ranges:
+            return None
+        # Match one exact knowledge point. Malformed legacy JSON must neither
+        # break the query nor duplicate a submission across multiple topics.
+        task = LearningTask
+        stmt = (
+            select(task.id, task.submitted_at, KnowledgePoint.title, func.count().over().label("total"))
+            .select_from(task)
+            .join(KnowledgePoint, task.knowledge_point_ids == func.jsonb_build_array(KnowledgePoint.id))
+            .join(Chapter, Chapter.id == KnowledgePoint.chapter_id)
+            .join(Textbook, Textbook.id == Chapter.textbook_id)
+            .where(task.student_id == student_id, task.deleted_at.is_(None), task.task_type == "exercise",
+                   task.status == "completed", task.submitted_at >= start, task.submitted_at < end,
+                   task.subject.is_(None) | task.subject.in_(subjects),
+                   Textbook.subject.in_(subjects), Textbook.deleted_at.is_(None),
+                   Textbook.parse_status == "completed", Textbook.grade_range.in_(ranges))
+            .order_by(task.submitted_at.desc(), task.id.desc()).limit(5)
+        )
+        return (await self.db.execute(stmt)).all()
 
     async def get_student_progress(self, student_id: str) -> dict:
         total_tasks, completed_tasks = await self.personal_task_counts(student_id)

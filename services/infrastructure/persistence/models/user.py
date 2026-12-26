@@ -104,6 +104,7 @@ class StudentProfile(Base, TimestampMixin):
     grade: Mapped[Optional[str]] = mapped_column(
         String(20), nullable=True, comment="年级: grade_1 ~ grade_12"
     )
+    time_zone: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     school_name: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True, comment="学校名称"
     )

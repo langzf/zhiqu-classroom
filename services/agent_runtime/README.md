@@ -9,6 +9,7 @@
 - [memory_rules.py](memory_rules.py)：受限的按学科摘要、明确偏好整句匹配。新增规则须验证引用、否定、转写不会直接成为长期偏好。写入和删除见 [memory_turns.py](../application/services/memory_turns.py)。
 - [context_budget.py](context_budget.py)：按完整问答裁剪上下文，优先保留当前问题和最近两轮。可选[摘要分组](../application/services/session_summary.py)只能返回已有主题编号的排列。失败回退本地摘要，未解问题优先。预算和开关见[运行手册](../README.md)。
 - [review_coach.py](../application/services/review_coach.py)：仅匹配明确复习建议，校验两组试点资格，通过 review_plan 记录本地查询，不向外部模型发送任务数据。
+- [practice.py](practice.py)：限定本周、上周和学科；[练习查询](../application/services/practice_review.py)通过原只读试点执行，按本人可见教材统计自主提交记录，不提供判分、错因或掌握度。不是 my_practice 的评分准入。
 
 - 入口：[agent_pilot.py](../application/services/agent_pilot.py) 在学生身份、开关和名单均通过后匹配意图。普通聊天沿用原链路，不额外调用模型。
 - [progress.py](progress.py)：只允许一次预定的无参工具调用与一次续答，两次模型调用各限 26 秒，本地读取限 3 秒。模型只看到合成指令和汇总数字，学生 ID、查询词和教材名称留在服务端。最终展示由本地数据生成；不通过准入时跳过模型。时间范围统计暂不支持。

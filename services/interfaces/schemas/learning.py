@@ -192,6 +192,7 @@ class LearningTaskOut(OrmBase):
     source_resource_id: Optional[UUID] = Field(None, validation_alias=AliasPath("config", "source_resource_id"))
     score: Optional[int] = Field(None, validation_alias=AliasPath("config", "score"))
     score_source: Optional[str] = Field(None, validation_alias=AliasPath("config", "score_source"))
+    submitted_at: Optional[datetime] = None
     answer_snapshot: Optional[dict] = Field(None, validation_alias=AliasPath("config", "answer_snapshot"))
     due_date: Optional[datetime] = Field(validation_alias="deadline")
     completed_at: Optional[datetime] = Field(None, validation_alias=AliasPath("config", "completed_at"))

@@ -27,7 +27,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 ## 对话协议
 
-升级依赖并备份数据库后运行 `alembic upgrade head`（版本 `fa02e451e853`），再启动新后端并发布前端。本次只新增 agent_versions，不自动发布。若从更早版本升级，`c71f04e8b812` 会扫描 messages，按 (created_at, id) 为严格交替、完整的旧会话补轮次；其他旧会话保留空编号。安排维护窗口，暂停消息写入，避免新旧后端混写。生产回退先停开关并保留新表；降到 `e431d67ba099` 删除教学发布历史，降到 `d721a6ea71c1` 会丢弃排队作业，降到 `f42a9bcde104` 还会删除来源关联的偏好、摘要和候选。
+升级依赖并备份数据库后运行 `alembic upgrade head`（版本 `b81ac6f2ad30`），再启动新后端并发布前端。本次新增可空 student_profiles.time_zone、learning_tasks.submitted_at 及索引，不回填旧任务。若从更早版本升级，`c71f04e8b812` 会扫描 messages，按 (created_at, id) 为严格交替、完整的旧会话补轮次；其他旧会话保留空编号。安排维护窗口，暂停消息写入，避免新旧后端混写。生产回退先停开关并保留新增字段和表；降到 `fa02e451e853` 丢弃时区与提交时间，降到 `e431d67ba099` 删除教学发布历史，降到 `d721a6ea71c1` 会丢弃排队作业，降到 `f42a9bcde104` 还会删除来源关联的偏好、摘要和候选。
 旧配置默认 `chat_completions`、上游流式开启、超时 60 秒、最大重试 2 次。
 回退应用保留新增表。降级到 `d2c3b571e830` 会删除工具验证和运行记录，仅用于可丢弃的测试库。
 
@@ -47,6 +47,15 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 5. 停用前先清空名单并保持开关开启，重启后确认没有 running、pending，排查 dead；再关闭开关重启。紧急停用直接关开关，待投递记录保留但暂停处理。
 
 本地回归：在 services 下用 Python 3.11+ 安装 requirements.txt，设置 DATABASE_URL 与 ZQ_TEST_DATABASE_URL 指向同一个**临时** PostgreSQL + pgvector 库，执行 `alembic upgrade head` 和 `python -m pytest -q tests`。不设置后者会跳过数据库集成测试。外部模型、存储、语音和 Trace 使用模拟响应。
+
+## 自主练习提交记录试点
+
+在只读试点开关和名单基础上，额外设置 `AGENT_PRACTICE_ENABLED=true`，重启后端。默认关闭。仅学生本人、明确学科和本周/上周查询，不依赖记忆或模型配置。不是核验评分工具，不写掌握度。关闭开关仅停止聊天查询，不影响业务提交时间记录。
+
+1. 测试账号的 student_profiles.grade 需匹配当前已解析、未删除教材。可选 time_zone 为 IANA 时区名，空值或无效时按北京时间。周一 00:00 为边界，前闭后开，本周截止查询时。未配置年级则不提供统计。
+2. 用已有管理接口为测试账号创建 exercise 类型 learning_task，指定该教材中的单个知识点。本人调用 POST `/api/v1/app/learning/learning-tasks/{id}/submit` 后，服务端记录 submitted_at。自报分、答案快照、管理员标记完成、历史状态、教师任务进度均不是可信评分。没有 submitted_at 时不计入。一次提交不等于一次有效作答。
+3. 在学生聊天问“根据我本周的数学练习，今天只给我一个复习建议”。按[学习服务](application/services/learning_core_service.py)查询本人可核对的记录；E1 至 E5 对应助教消息 metadata.source_task_ids 顺序。没有记录或证据不足时不得断言错因。聊天记录保留，标记 local_query 的轮次不投影到记忆，也不进入后续模型历史。
+4. 按 Trace ID 查询 runs，工具标识 practice_submissions，模型轮数 0。使用已迁移的可丢弃 PostgreSQL 执行 `pytest -q tests/test_practice.py`。检查跨学生隔离、跨周边界、删除教材、无年级和重试。真实语音与 Trace 需另行联调。
 
 ## 教学技能试点
 
