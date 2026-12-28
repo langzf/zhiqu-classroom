@@ -1,9 +1,9 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Table, Button, Space, Typography, Tag, Upload, Modal, Form, Input, Select, Progress, Popconfirm, message } from 'antd';
-import { DeleteOutlined, UploadOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Alert, Table, Button, Space, Typography, Tag, Upload, Modal, Form, Input, Select, Progress, Popconfirm, message } from 'antd';
+import { DeleteOutlined, UploadOutlined, ReloadOutlined, PauseOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
-import { listTextbooks, deleteTextbook, contentError, uploadTextbook, triggerParse } from '@/api/content';
+import { listTextbooks, deleteTextbook, contentError, uploadTextbook, triggerParse, type Transfer } from '@/api/content';
 import type { Textbook } from '@zhiqu/shared';
 import { SUBJECT_LABELS, PARSE_STATUS_LABELS, GRADE_OPTIONS, gradeLabel } from '@zhiqu/shared';
 import type { Subject, ParseStatus } from '@zhiqu/shared';
@@ -25,6 +25,12 @@ export default function TextbookList() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [progress, setProgress] = useState<number>();
+  const [retrying, setRetrying] = useState(false);
+  const [notice, setNotice] = useState('');
+  const transfer = useRef<Transfer>();
+  const active = useRef<AbortController>();
+  const busy = progress != null;
+  useEffect(() => () => active.current?.abort(), []);
   const [file, setFile] = useState<File>();
   const [uploadOpen, setUploadOpen] = useState(false);
   const [form] = Form.useForm();
@@ -54,27 +60,38 @@ export default function TextbookList() {
 
   function closeUpload() {
     setUploadOpen(false);
+    transfer.current = undefined;
+    setNotice('');
     setFile(undefined);
     form.resetFields();
   }
 
   const handleUpload = async (values: { title: string; subject: string; grade_range: string }) => {
     if (!file) return message.warning('请先选择教材文件');
-    setProgress(0);
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    transfer.current ??= { id: crypto.randomUUID(), received: 0 };
+    setNotice('');
+    setRetrying(false);
+    setProgress(Math.floor(transfer.current.received * 100 / file.size));
     try {
-      const data = new FormData();
-      data.append('file', file);
-      data.append('title', values.title.trim());
-      data.append('subject', values.subject);
-      data.append('grade_range', values.grade_range);
-      await uploadTextbook(data, setProgress);
+      await uploadTextbook(file, values, transfer.current, controller.signal, (percent, retry) => {
+        setProgress(percent);
+        setRetrying(retry);
+      });
       message.success('上传成功，已排队解析');
       closeUpload();
-      if (page === 1) await fetchData();
+      if (page === 1) void fetchData();
       else setPage(1);
     } catch (error) {
-      message.error(contentError(error, '上传失败，请检查文件后重试'));
+      if (controller.signal.aborted) {
+        setNotice('已暂停，可继续上传');
+      } else {
+        setNotice(contentError(error, '未收到服务端确认，请继续上传'));
+      }
     } finally {
+      active.current = undefined;
       setProgress(undefined);
     }
   };
@@ -174,20 +191,26 @@ export default function TextbookList() {
         title="上传教材"
         open={uploadOpen}
         destroyOnClose
-        closable={progress == null}
+        closable={!busy}
         maskClosable={false}
-        keyboard={progress == null}
+        keyboard={!busy}
         onCancel={closeUpload}
         footer={null}
       >
-        <Form form={form} layout="vertical" onFinish={handleUpload} disabled={progress != null}>
+        <Form form={form} layout="vertical" onFinish={handleUpload} disabled={busy}>
           <Form.Item label="教材文件" required>
-            <Upload.Dragger accept=".pdf,.docx" maxCount={1} onRemove={() => setFile(undefined)}
+            <Upload.Dragger accept=".pdf,.docx" maxCount={1} onRemove={() => {
+              transfer.current = undefined;
+              setNotice('');
+              setFile(undefined);
+            }}
               beforeUpload={selected => {
                 if (!/\.(pdf|docx)$/i.test(selected.name) || !selected.size || selected.size > 50 * 1024 * 1024) {
                   message.error('请选择非空的 PDF 或 DOCX 文件，不超过 50 MB');
                   return Upload.LIST_IGNORE;
                 }
+                transfer.current = undefined;
+                setNotice('');
                 setFile(selected);
                 form.setFieldValue('title', selected.name.replace(/\.[^.]+$/, '').slice(0, 200));
                 const grade = GRADE_OPTIONS.find(g => selected.name.includes(g.label));
@@ -209,10 +232,17 @@ export default function TextbookList() {
           <Form.Item name="grade_range" label="年级" rules={[{ required: true }]}>
             <Select options={GRADE_OPTIONS} />
           </Form.Item>
-          {progress != null && <Progress percent={progress} status="active" />}
-          <Form.Item>
-            <Button type="primary" htmlType="submit" loading={progress != null} block>上传</Button>
-          </Form.Item>
+          {notice && <Alert type="warning" showIcon message={notice} style={{ marginBottom: 16 }} />}
+          {busy && <>
+            <Typography.Text>{retrying ? '连接中断，正在重试' : '服务器已接收'}</Typography.Text>
+            <Progress percent={progress} status="active" />
+          </>}
+          <Space.Compact block>
+            <Button type="primary" htmlType="submit" loading={busy} block>
+              {busy ? '上传中' : notice ? '继续上传' : '上传'}
+            </Button>
+            {busy && <Button disabled={false} icon={<PauseOutlined />} onClick={() => active.current?.abort()}>暂停</Button>}
+          </Space.Compact>
         </Form>
       </Modal>
     </div>

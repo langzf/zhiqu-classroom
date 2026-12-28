@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from uuid import UUID
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, File, Form, Query, UploadFile
 
@@ -13,6 +13,7 @@ from application.services import textbook_import
 from shared.tutor_context import Subject
 
 from shared.response import ok, paged
+from shared.exceptions import ValidationError
 from interfaces.schemas.content import (
     TextbookCreate, TextbookUpdate, TextbookOut, TextbookDetail, AdminTextbookOut,
     ChapterTree,
@@ -52,6 +53,24 @@ async def upload_textbook(
     grade_range: str = Form(..., pattern=r"^grade_([1-9]|1[0-2])$"),
 ):
     return ok(book_info(await textbook_import.upload(db, file, title, subject, grade_range)))
+
+
+@router.post("/textbooks/upload/{transfer_id}/{index}", summary="分片上传教材，返回已确认字节数")
+async def upload_part(
+    transfer_id: UUID, index: int, db: DbSession, admin: AdminUser, file: UploadFile = File(...),
+    size: int = Form(..., gt=0, le=textbook_import.MAX_BYTES),
+    extension: Literal["pdf", "docx"] = Form(...),
+    title: str = Form(..., min_length=1, max_length=200),
+    subject: Subject = Form(...),
+    grade_range: str = Form(..., pattern=r"^grade_([1-9]|1[0-2])$"),
+):
+    data = await file.read(textbook_import.CHUNK_BYTES + 1)
+    if not data:
+        raise ValidationError("未收到教材分片")
+    received, book = await textbook_import.receive_chunk(
+        db, admin.sub, transfer_id, index, size, data, extension, title, subject, grade_range,
+    )
+    return ok({"received": received, "book": book_info(book) if book else None})
 
 
 # ── 教材 CRUD ─────────────────────────────────────────

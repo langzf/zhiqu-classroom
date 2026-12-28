@@ -15,6 +15,7 @@
 ## 教材导入
 
 - [管理端接口](interfaces/api/admin/content.py)：管理员以 multipart POST `/api/v1/admin/content/textbooks/upload`，传 file、title、subject、grade_range（grade_1 至 grade_12）。PDF / DOCX 最大 50 MiB。先写 MinIO，再保存 pending 记录。无需新增表或独立队列。
+- 管理端使用同路径追加 `/{transfer_id}/{index}` 的 POST 分片接口。transfer_id 为每次选文件新建的 UUID，index 从 0 开始，单片 512 KiB（末片可更小），附带 size（总字节）、extension、title、subject、grade_range。按 received 确认下一片，收到 book 才代表入库。单进程 API 私有临时目录每 5 分钟清理超过 1 小时的残片；容器重建或过期后客户端根据偏移重新发送。按管理员和上传编号去重，失败排查在 Trace 中搜索包含相同上传编号的请求路径。
 - [后台任务](application/services/textbook_import.py) 随 API 启停，行锁领取任务；超过 5 分钟的 parsing 可重新领取，以 attempt 防止旧任务覆盖。章节和 completed 同一事务提交。失败保留原件，POST `/api/v1/admin/content/textbooks/{id}/parse` 重试。Trace 按 textbookId 和上传或重试的 traceId 查 textbook_parse_failed、stage 和 exceptionType。
 - [本地解析](infrastructure/external/textbook_parser.py)：PDF 优先书签、印刷目录，再按标题或页拆分；纯扫描件需先 OCR。DOCX 读取标题、段落和表格。上传不调用模型。管理员主动请求章节候选才向独立绑定的 knowledge_extract 发送章节标题与至多 10000 字正文；候选不自动入库。回归测试见 [test_textbook_import.py](tests/test_textbook_import.py)，只使用独立测试库。
 

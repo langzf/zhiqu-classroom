@@ -23,12 +23,48 @@ export function triggerParse(id: string) {
   return unwrap<Textbook>(client.post(books + '/' + id + '/parse'));
 }
 
-export function uploadTextbook(data: FormData, progress: (percent: number) => void) {
-  return unwrap<Textbook>(client.post(books + '/upload', data, {
-    timeout: 180000,
-    headers: { 'Content-Type': 'multipart/form-data' },
-    onUploadProgress: ({ loaded, total }) => { if (total) progress(Math.round(100 * loaded / total)); },
-  }));
+const PART_BYTES = 512 * 1024;
+
+export interface Transfer {
+  id: string;
+  received: number;
+}
+
+export async function uploadTextbook(file: File, fields: { title: string; subject: string; grade_range: string },
+  transfer: Transfer, signal: AbortSignal, progress: (percent: number, retrying: boolean) => void) {
+  const extension = file.name.split('.').pop()!.toLowerCase();
+  const percent = () => Math.floor(transfer.received * 100 / file.size);
+  while (transfer.received < file.size) {
+    const index = Math.floor(transfer.received / PART_BYTES);
+    const data = new FormData();
+    data.append('file', file.slice(transfer.received, transfer.received + PART_BYTES), 'chunk');
+    data.append('size', String(file.size));
+    data.append('extension', extension);
+    data.append('title', fields.title.trim());
+    data.append('subject', fields.subject);
+    data.append('grade_range', fields.grade_range);
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      progress(percent(), attempt > 0);
+      try {
+        const result = await unwrap<{ received: number; book: Textbook | null }>(
+          client.post(books + '/upload/' + transfer.id + '/' + index, data, {
+            timeout: 45000, signal, headers: { 'Content-Type': 'multipart/form-data' },
+          }));
+        if (result.book) return result.book;
+        if (result.received === transfer.received || result.received < 0 || result.received >= file.size
+          || result.received % PART_BYTES !== 0) throw new Error('Invalid upload acknowledgement');
+        transfer.received = result.received;
+        break;
+      } catch (error) {
+        if (signal.aborted || attempt >= 2 || !axios.isAxiosError(error)) throw error;
+        const code = error.response?.status;
+        if (code && code < 500 && ![400, 408, 429].includes(code)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 800 * (attempt + 1)));
+      }
+    }
+  }
+  throw new Error('Missing upload confirmation');
 }
 
 export function contentError(error: unknown, fallback: string) {

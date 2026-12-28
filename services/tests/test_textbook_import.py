@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pymupdf
 import pytest
@@ -117,3 +118,40 @@ async def test_retry_review_and_student_directory(api, monkeypatch):
     assert (await client.get("app/content/textbooks")).json()["data"]["total"] == 1
     points = (await client.get(chapter.replace("admin/", "app/") + "/knowledge-points")).json()["data"]
     assert points[0]["title"] == "识字"
+
+
+@pytest.mark.asyncio
+async def test_chunk_replay_recovery_and_isolation(api, monkeypatch, tmp_path):
+    client, _, actor, _, admin = api
+    monkeypatch.setattr(jobs, "_staging", SimpleNamespace(name=str(tmp_path)))
+    upload = AsyncMock()
+    monkeypatch.setattr(jobs.storage, "upload_file", upload)
+    head = b"%PDF-" + bytes(jobs.CHUNK_BYTES - 5)
+    tail = b"test"
+    url = f"{BOOKS}/upload/{uuid4()}/"
+
+    async def post(index, data):
+        return await client.post(url + str(index), files={"file": ("chunk", data)},
+                                 data={**FORM, "extension": "pdf", "size": len(head) + len(tail)})
+
+    assert (await post(0, head)).status_code == 403
+    actor.sub, actor.role = admin, "admin"
+    assert (await post(0, tail)).status_code == 422
+    assert (await post(1, tail)).json()["data"]["received"] == 0
+    for _ in range(2):
+        result = (await post(0, head)).json()["data"]
+        assert result == {"received": len(head), "book": None}
+    assert (await post(0, bytes(len(head)))).status_code == 409
+    assert (await client.get(BOOKS)).json()["data"]["total"] == 0
+    actor.sub = str(uuid4())
+    assert (await post(1, tail)).json()["data"]["received"] == 0
+    actor.sub = admin
+    upload.side_effect = OSError()
+    assert (await post(1, tail)).status_code == 502
+    upload.side_effect = None
+    result = (await post(1, tail)).json()["data"]
+    assert result["book"]["parse_status"] == "pending"
+    assert result == (await post(1, tail)).json()["data"]
+    assert upload.await_count == 2 and upload.await_args.args[1] == head + tail
+    assert not list(tmp_path.glob("*.part"))
+    assert (await client.get(BOOKS)).json()["data"]["total"] == 1

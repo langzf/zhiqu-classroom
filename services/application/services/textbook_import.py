@@ -1,8 +1,10 @@
 """File-backed textbook imports. Parsing never runs inside a request transaction."""
 import asyncio
 from datetime import datetime, timedelta, timezone
-from pathlib import PurePath
-from uuid import UUID
+from pathlib import PurePath, Path
+from tempfile import TemporaryDirectory
+from time import time
+from uuid import UUID, uuid5, NAMESPACE_URL
 
 import structlog
 from sqlalchemy import select
@@ -38,11 +40,14 @@ async def upload(db, file, title, subject, grade_range):
     if ext not in MIME:
         raise ValidationError("仅支持 PDF 或 DOCX 文件")
     data = await file.read(MAX_BYTES + 1)
+    return await save_upload(db, UUID(generate_uuid7()), data, ext, title, subject, grade_range)
+
+
+async def save_upload(db, book_id, data, ext, title, subject, grade_range):
     if not data or len(data) > MAX_BYTES:
         raise ValidationError("文件为空或超过 50 MB")
     if (ext == "pdf" and b"%PDF-" not in data[:1024]) or (ext == "docx" and not data.startswith(b"PK")):
         raise ValidationError("请检查文件格式，内容与扩展名不符")
-    book_id = UUID(generate_uuid7())
     key = f"textbooks/{book_id}/source.{ext}"
     book = Textbook(id=book_id, title=title.strip(), subject=subject, grade_range=grade_range,
                     source_file_url=key, parse_status="pending",
@@ -65,6 +70,67 @@ async def upload(db, file, title, subject, grade_range):
         raise BusinessError("教材记录保存失败，请稍后重试", status_code=500) from None
     event("textbook_uploaded", book_id, size=len(data), extension=ext)
     return book
+
+
+# One API process per NAS container. Only incomplete transfers live in its private temp directory.
+CHUNK_BYTES = 512 * 1024
+_staging = TemporaryDirectory(prefix="zhiqu-books-")
+_transfer_lock = asyncio.Lock()
+
+
+def _stage(path: Path, offset: int, data: bytes, size: int):
+    current = path.stat().st_size if path.exists() else 0
+    if offset > current:
+        return current, None
+    with path.open("r+b" if current else "w+b") as stream:
+        stream.seek(offset)
+        if offset < current:
+            if stream.read(len(data)) != data:
+                raise ConflictError("文件已更改，请重新选择教材")
+        else:
+            stream.write(data)
+            current += len(data)
+        if current != size:
+            return current, None
+        stream.seek(0)
+        return current, stream.read()
+
+
+def _expire_transfers():
+    cutoff = time() - 3600
+    for path in Path(_staging.name).glob("*.part"):
+        if path.stat().st_mtime < cutoff:
+            path.unlink(missing_ok=True)
+
+
+async def receive_chunk(db, owner, transfer_id, index, size, data, ext, title, subject, grade_range):
+    book_id = uuid5(NAMESPACE_URL, f"zhiqu:textbook:{owner}:{transfer_id}")
+    offset = index * CHUNK_BYTES
+    if not title.strip() or not 0 < size <= MAX_BYTES or ext not in MIME:
+        raise ValidationError("请检查教材名称、文件格式和大小")
+    if offset < 0 or offset >= size or len(data) != min(CHUNK_BYTES, size - offset):
+        raise ValidationError("分片大小不正确，请重新上传")
+    path = Path(_staging.name) / f"{book_id}.part"
+    async with _transfer_lock:
+        # A lost final response must not enqueue a second book or overwrite the original.
+        existing = await db.scalar(select(Textbook).options(noload(Textbook.chapters)).where(Textbook.id == book_id))
+        if existing:
+            if existing.deleted_at is not None:
+                raise ConflictError("教材已移除，请重新选择文件")
+            return size, existing
+        try:
+            received, blob = await asyncio.to_thread(_stage, path, offset, data, size)
+        except OSError as exc:
+            event("textbook_upload_failed", book_id, exc, stage="stage", index=index)
+            raise BusinessError("暂存教材失败，请稍后继续上传", status_code=503) from None
+        if blob is None:
+            return received, None
+        book = await save_upload(db, book_id, blob, ext, title, subject, grade_range)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            event("textbook_cleanup_failed", book_id, exc)
+        return size, book
 
 
 def _locked(book_id):
@@ -155,8 +221,13 @@ async def process_one():
 
 
 async def run_worker():
+    next_cleanup = 0
     while True:
         try:
+            if time() >= next_cleanup:
+                next_cleanup = time() + 300
+                async with _transfer_lock:
+                    await asyncio.to_thread(_expire_transfers)
             if not await process_one():
                 await asyncio.sleep(2)
         except Exception as exc:
