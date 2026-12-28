@@ -1,13 +1,11 @@
 """Durable, local extraction. The short database transaction is the worker lease."""
 import asyncio
 from datetime import datetime, timedelta, timezone
-from uuid import UUID
 
 from sqlalchemy import and_, delete, func, select
 from sqlalchemy.orm import aliased
 
 from agent_runtime.memory_rules import preference
-from config import get_settings
 from infrastructure.persistence.database import async_session_factory
 from infrastructure.persistence.models import (
     Conversation, ConversationSummary, MemoryCandidate, MemoryJob, MemorySettings, Message, StudentMemory, User,
@@ -17,11 +15,6 @@ from shared.tutor_context import TutorContext
 
 MAX_ATTEMPTS = 5
 RETENTION = timedelta(days=7)
-
-
-def enabled():
-    cfg = get_settings()
-    return cfg.agent_memory_enabled and cfg.agent_memory_extract_enabled and bool(cfg.agent_memory_allowlist.strip())
 
 
 async def source_choice(db, student_id, source_id, subject):
@@ -46,9 +39,7 @@ async def source_choice(db, student_id, source_id, subject):
 
 
 async def _extract(db, job, setting, now):
-    from application.services.student_memory import available
-
-    if (not enabled() or not available(job.student_id) or not setting.enabled or not setting.suggestions
+    if (not setting.enabled or not setting.suggestions
             or job.epoch != setting.epoch or job.created_at + RETENTION <= now):
         return "discarded"
     choice = await source_choice(db, job.student_id, job.source_id, job.subject)
@@ -120,18 +111,6 @@ async def consume_one(db):
 
 async def organize_one(db):
     """Revalidate pending evidence only; don't infer or mutate confirmed preferences."""
-    from application.services.student_memory import available
-
-    allowed = []
-    for entry in get_settings().agent_memory_allowlist.split(","):
-        try:
-            owner = str(UUID(entry.strip()))
-            if available(owner):
-                allowed.append(owner)
-        except ValueError:
-            continue
-    if not enabled() or not allowed:
-        return False
     now = datetime.now(timezone.utc)
     recent = (select(func.count()).select_from(Conversation)
               .join(ConversationSummary, ConversationSummary.conversation_id == Conversation.id)
@@ -141,7 +120,8 @@ async def organize_one(db):
                       (Conversation.last_message_at > MemorySettings.last_organized_at)))
               .correlate(MemorySettings).scalar_subquery())
     setting = await db.scalar(select(MemorySettings).where(
-        MemorySettings.student_id.in_(allowed),
+        select(User.id).where(User.id == MemorySettings.student_id, User.role == "student",
+                              User.is_active.is_(True), User.deleted_at.is_(None)).exists(),
         MemorySettings.enabled.is_(True), MemorySettings.suggestions.is_(True),
         MemorySettings.last_organized_at.is_(None) | (MemorySettings.last_organized_at < now - timedelta(days=1)),
         recent >= 5, select(MemoryCandidate.id).where(

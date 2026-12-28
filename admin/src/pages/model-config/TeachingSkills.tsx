@@ -35,7 +35,9 @@ export default function TeachingSkills() {
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof previewSkills>>>();
   const [error, setError] = useState('');
   const current = state?.history[0];
-  const active = current && current.action !== 'disable';
+  const builtin = !current && state?.bound;
+  const active = builtin || (current && current.action !== 'disable');
+  const effective = current?.skills ?? (builtin ? state.builtin_skills : []);
   const names = (items: string[]) => items.map(ref => {
     const skill = state?.catalog.find(s => s.ref === ref);
     return skill ? skill.title + ' v' + ref.split('@')[1] : ref;
@@ -48,7 +50,7 @@ export default function TeachingSkills() {
     try {
       const next = await loadSkills();
       setState(next);
-      setRefs((next.history[0]?.skills ?? []).filter(ref => next.catalog.some(s => s.ref === ref)));
+      setRefs((next.history[0]?.skills ?? next.builtin_skills ?? []).filter(ref => next.catalog.some(s => s.ref === ref)));
     } catch (e) {
       setState(undefined);
       setError(reason(e));
@@ -86,9 +88,8 @@ export default function TeachingSkills() {
       content: action === 'disable' ? '新消息将使用原有教学提示词。' : (
         <Space direction="vertical">
           <div>绑定模型：{snapshot.model_name}</div>
-          <div>当前：{names(current?.skills ?? []) || '未绑定'}</div>
+          <div>当前：{names(effective) || '未绑定'}</div>
           <div>变更后：{names(source?.skills ?? refs)}</div>
-          {!snapshot.pilot && <Tag>学生试点未开启</Tag>}
         </Space>
       ),
       async onOk() {
@@ -110,10 +111,9 @@ export default function TeachingSkills() {
       <Space wrap>
         <Typography.Text strong>学习助教{current && ' v' + current.version}</Typography.Text>
         {state && <>
-          <Tag color={active && current.compatible ? 'green' : 'default'}>
-            {!current ? '未发布' : !active ? '已停用' : current.compatible ? '已发布' : '需重新审核'}
+          <Tag color={builtin || current?.compatible ? 'green' : 'default'}>
+            {builtin ? '内置版本' : !current ? '未发布' : !active ? '已停用' : current.compatible ? '已发布' : '需重新审核'}
           </Tag>
-          <Tag color={state.pilot ? 'blue' : 'default'}>{state.pilot ? '名单试点' : '学生试点未开启'}</Tag>
           <span>{state.model_name}</span>
         </>}
         <Tooltip title="刷新配置"><Button aria-label="刷新配置" icon={<ReloadOutlined />} onClick={reload} /></Tooltip>
@@ -121,7 +121,7 @@ export default function TeachingSkills() {
       {error && <Alert type="error" showIcon message={error} />}
       {state && <>
         {!state.bound ? <Alert type="warning" showIcon message="未找到有效的 tutor_chat 场景绑定" /> :
-          active && !current.compatible && <Alert type="warning" showIcon message="技能或模型版本不匹配，当前使用原有教学提示词" />}
+          current && active && !current.compatible && <Alert type="warning" showIcon message="技能或模型版本不匹配，当前使用原有教学提示词" />}
         <Table<Skill> size="small" rowKey="ref" dataSource={state.catalog} pagination={false}
           scroll={{ x: 670 }} expandable={{ expandedRowRender: skill => <Space direction="vertical">
             <div>{skill.body}</div>
@@ -146,7 +146,7 @@ export default function TeachingSkills() {
           <Button type="primary" disabled={!refs.length || !state.bound || !!error}
             onClick={() => confirm('publish')}>审核发布</Button>
           {active && <Button danger onClick={() => confirm('disable')}>停用</Button>}
-          {active && <Typography.Text type="secondary">已发布：{names(current.skills)}</Typography.Text>}
+          {active && <Typography.Text type="secondary">{builtin ? '内置' : '已发布'}：{names(effective)}</Typography.Text>}
         </Space>
         <Typography.Title level={5}>本地试匹配</Typography.Title>
         <Space wrap>

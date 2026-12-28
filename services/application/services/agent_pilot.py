@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from agent_runtime.catalog import catalog_query, directory_answer
 from agent_runtime.progress import ProgressAnswer, is_progress_question, run_progress, run_read_only, unsupported_progress_scope
-from application.services.review_coach import review_answer, review_enabled
+from application.services.review_coach import review_answer
 from application.services.practice_review import submission_answer
 from application.services.content_service import ContentService
 from application.services.learning_core_service import LearningCoreService
@@ -21,10 +21,7 @@ from shared.logging import generate_trace_id, report_trace_event, trace_id_var
 
 
 def pilot_intent(content, student_id):
-    settings = get_settings()
-    if not settings.agent_progress_enabled or not student_id:
-        return None
-    if student_id not in {s.strip() for s in settings.agent_progress_allowlist.split(",") if s.strip()}:
+    if not student_id:
         return None
     if is_progress_question(content):
         return "my_progress"
@@ -67,7 +64,7 @@ async def execute_pilot(db, student_id, conversation_id, content, tool, resolved
         if tool in ("practice_submissions", "my_practice"):
             async with asyncio.timeout(3):
                 result = await submission_answer(db, student_id, practice_scope, verified=tool == "my_practice")
-        elif tool == "review_plan" and review_enabled(student_id):
+        elif tool == "review_plan" and student_id:
             async with asyncio.timeout(3):
                 answer = await review_answer(db, student_id, subject)
             result = ProgressAnswer(answer, "local_task_records", 0)

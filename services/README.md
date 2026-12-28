@@ -27,7 +27,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 ## 对话协议
 
-升级依赖并备份数据库后运行 `alembic upgrade head`（版本 `f2b12e806da1`），再启动新后端并发布前端。本次只新增 reviewed_choices，不给历史答题补分。存在审核记录时禁止降级删表，保留当前后端及迁移，按下文关闭查询开关。若从更早版本升级，`c71f04e8b812` 会扫描 messages，按 (created_at, id) 为严格交替、完整的旧会话补轮次；其他旧会话保留空编号。安排维护窗口，暂停消息写入，避免新旧后端混写。生产回退先停开关并保留新增字段和表；降到 `fa02e451e853` 丢弃时区与提交时间，降到 `e431d67ba099` 删除教学发布历史，降到 `d721a6ea71c1` 会丢弃排队作业，降到 `f42a9bcde104` 还会删除来源关联的偏好、摘要和候选。
+升级依赖并备份数据库后运行 `alembic upgrade head`（版本 `f2b12e806da1`），再启动新后端并发布前端。本次只新增 reviewed_choices，不给历史答题补分。存在审核记录时禁止降级删表，保留当前后端及迁移。若从更早版本升级，`c71f04e8b812` 会扫描 messages，按 (created_at, id) 为严格交替、完整的旧会话补轮次；其他旧会话保留空编号。安排维护窗口，暂停消息写入，避免新旧后端混写。生产回退保留新增字段和表；降到 `fa02e451e853` 丢弃时区与提交时间，降到 `e431d67ba099` 删除教学发布历史，降到 `d721a6ea71c1` 会丢弃排队作业，降到 `f42a9bcde104` 还会删除来源关联的偏好、摘要和候选。
 旧配置默认 `chat_completions`、上游流式开启、超时 60 秒、最大重试 2 次。
 回退应用保留新增表。降级到 `d2c3b571e830` 会删除工具验证和运行记录，仅用于可丢弃的测试库。
 
@@ -36,15 +36,14 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 - `POST /api/v1/admin/model-config/configs/{config_id}/test` 使用已保存模型执行真实请求，需管理员身份。Trace 事件为 `model_call_completed` 和 `model_call_failed`。
 - 在 services 目录执行 `python -m pytest -q tests/test_model_protocol.py`，测试不访问外部模型。
 
-## 智能体只读试点
+## 智能体只读查询
 
-见[设计与进度](../docs/architecture/agent-runtime.md)。学生会话、消息、录音和反馈按登录身份过滤；客户端 context 只接受 [TutorContext](shared/tutor_context.py) 允许的字段。本人自主学习任务统计只取未删除的 learning_tasks；自报得分不计算掌握度。上述保护不依赖试点开关。
+见[设计与进度](../docs/architecture/agent-runtime.md)。学生会话、消息、录音和反馈按登录身份过滤；客户端 context 只接受 [TutorContext](shared/tutor_context.py) 允许的字段。本人自主学习任务统计只取未删除的 learning_tasks；自报得分不计算掌握度。
 
 1. 使用管理员在[模型配置](../admin/README.md)验证已保存的模型和上游流式设置，检查 tutor_chat 场景绑定。New API 渠道或网关实现变化后调整 `AGENT_GATEWAY_VERSION`，重启并重新验证。配置版本变化或验证超过 7 天均需重验。
-2. 确认 Trace 可投递并可查询后，在测试环境设置 `AGENT_PROGRESS_ENABLED=true` 和 `AGENT_PROGRESS_ALLOWLIST`（逗号分隔的学生用户 UUID），重启后端。默认关闭，空名单不放行。管理端聊天不代替学生查询。
-3. 测试“我的自主学习任务完成了多少？”和“查找知识点：通分”。[试点入口](application/services/agent_pilot.py)复用同步、语音与 SSE。两个只读查询都由服务端绑定权限和参数，未准入或模型结果不符时使用本地查询结果。仅教材目录，最多 5 条；无明确年级不给出目录。
-4. 管理员用 `GET /api/v1/admin/tutor/runs?trace_id=...` 查看执行和投递状态，按同一 traceId 在平台核验。启用试点时后台处理运行超过 5 分钟的记录；Trace 开启时终态事件以 runId 为 eventId 投递，失败退避重试，12 次失败标为 dead。accepted 仅代表接口回执，不代表平台可查。
-5. 停用前先清空名单并保持开关开启，重启后确认没有 running、pending，排查 dead；再关闭开关重启。紧急停用直接关开关，待投递记录保留但暂停处理。
+2. 全部已登录学生（包括新注册学生）均可使用只读查询、学习记忆设置及教学方法，无需配置账号名单或服务开关。旧部署可移除 `AGENT_*_ENABLED` 和 `AGENT_*_ALLOWLIST` 环境变量。管理端聊天不代替学生查询。
+3. 测试“我的自主学习任务完成了多少？”和“查找知识点：通分”。[查询入口](application/services/agent_pilot.py)复用同步、语音与 SSE。两个只读查询都由服务端绑定权限和参数，未准入或模型结果不符时使用本地查询结果。仅教材目录，最多 5 条；无明确年级不给出目录。
+4. 管理员用 `GET /api/v1/admin/tutor/runs?trace_id=...` 查看执行和投递状态，按同一 traceId 在平台核验。后台处理运行超过 5 分钟的记录；Trace 开启时终态事件以 runId 为 eventId 投递，失败退避重试，12 次失败标为 dead。accepted 仅代表接口回执，不代表平台可查。
 
 本地回归：在 services 下用 Python 3.11+ 安装 requirements.txt，设置 DATABASE_URL 与 ZQ_TEST_DATABASE_URL 指向同一个**临时** PostgreSQL + pgvector 库，执行 `alembic upgrade head` 和 `python -m pytest -q tests`。不设置后者会跳过数据库集成测试。外部模型、存储、语音和 Trace 使用模拟响应。
 
@@ -53,31 +52,31 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 1. 前置：学生账号有效、student_profiles.grade 为 grade_1 至 grade_12，教材已解析、未删除且年级范围匹配，知识点已关联章节和教材。缺少有效年级不允许分配。备份并迁移数据库后，先发后端，再更新管理端、H5、小程序。
 2. [练习题管理](../admin/src/pages/exercises/ChoiceReview.tsx)手动录入或选择模型生成的单选题，管理员逐题确认答案和解析。POST `/api/v1/admin/learning/choices` 保存一条自主学习任务与私有快照，模型输出及未审核题库资源不作为判分依据。重复分配会产生新任务；分配超时请先核对任务列表。
 3. 本人 GET `/api/v1/app/learning/choices` 分页获取试题，POST `/api/v1/app/learning/choices/{task_id}/submit` 仅收从 0 开始的 selected_index。未提交不返回答案和解析。服务端行锁下按快照判 0/100 分，重发相同选择返回原结果，不同选择返回 409。旧提交和管理员改分不能覆盖审核题。判分不写 mastery_records。Trace 事件 choice_assigned、choice_graded 不含正文和成绩。
-4. 助教查询：在下方自主练习试点的开关及名单基础上设置 `AGENT_VERIFIED_PRACTICE_ENABLED=true` 并重启，按本人本周或上周查询。运行类型 my_practice，本地判读，模型调用为 0。按核验总量统计，最多列 5 项、错题优先；拒绝将自报、旧成绩、未答和教师进度混入。关闭该开关仅退回提交记录口径，不影响已分配练习和答题。不要用不识别审核题的旧后端继续接收写入。
+4. 助教查询：问练习情况、表现或错题，按本人本周或上周查询。运行类型 my_practice，本地判读，模型调用为 0。按核验总量统计，最多列 5 项、错题优先；拒绝将自报、旧成绩、未答和教师进度混入。不要用不识别审核题的旧后端继续接收写入。
 5. 验收：在独立迁移测试库运行 `pytest -q tests/test_practice.py`；并发测试使用独立连接并提交事务。参考“一道答错、一道答对、另有一条自报满分”，问“我本周的数学练习错在哪？”应仅统计两道，显示错题所选项、正确项及审核解析，不猜测个人动机或长期能力。
 
-## 自主练习提交记录试点
+## 自主练习提交记录
 
-在只读试点开关和名单基础上，额外设置 `AGENT_PRACTICE_ENABLED=true`，重启后端。默认关闭。仅学生本人、明确学科和本周/上周查询，不依赖记忆或模型配置。不是核验评分工具，不写掌握度。关闭开关仅停止聊天查询，不影响业务提交时间记录。
+仅学生本人、明确学科和本周/上周查询，不依赖记忆或模型配置。不是核验评分工具，不写掌握度。
 
 1. 测试账号的 student_profiles.grade 需匹配当前已解析、未删除教材。可选 time_zone 为 IANA 时区名，空值或无效时按北京时间。周一 00:00 为边界，前闭后开，本周截止查询时。未配置年级则不提供统计。
 2. 用已有管理接口为测试账号创建 exercise 类型 learning_task，指定该教材中的单个知识点。本人调用 POST `/api/v1/app/learning/learning-tasks/{id}/submit` 后，服务端记录 submitted_at。自报分、答案快照、管理员标记完成、历史状态、教师任务进度均不是可信评分。没有 submitted_at 时不计入。一次提交不等于一次有效作答。
-3. 在学生聊天问“根据我本周的数学练习，今天只给我一个复习建议”。按[学习服务](application/services/learning_core_service.py)查询本人可核对的记录；E1 至 E5 对应助教消息 metadata.source_task_ids 顺序。没有记录或证据不足时不得断言错因。聊天记录保留，标记 local_query 的轮次不投影到记忆，也不进入后续模型历史。
+3. 在学生聊天问“根据我本周的数学练习记录，今天只给我一个复习建议”。按[学习服务](application/services/learning_core_service.py)查询本人可核对的记录；E1 至 E5 对应助教消息 metadata.source_task_ids 顺序。没有记录或证据不足时不得断言错因。聊天记录保留，标记 local_query 的轮次不投影到记忆，也不进入后续模型历史。
 4. 按 Trace ID 查询 runs，工具标识 practice_submissions，模型轮数 0。使用已迁移的可丢弃 PostgreSQL 执行 `pytest -q tests/test_practice.py`。检查跨学生隔离、跨周边界、删除教材、无年级和重试。真实语音与 Trace 需另行联调。
 
-## 教学技能试点
+## 教学技能
 
-1. 在[管理端](../admin/README.md)显式绑定启用的 tutor_chat 模型，检查网关与场景参数。管理端可在试点开关关闭时预览、测试规则及审核发布。仅回退到默认模型不满足技能准入。
-2. 设置 `AGENT_SKILLS_ENABLED=true`、`AGENT_SKILLS_ALLOWLIST=学生UUID,另一学生UUID` 后重启后端。默认关闭、空名单不放行，与记忆及工具独立。先小范围验证。学生 GET `/api/v1/app/tutor/skills` 仅返回可用方法、学科和年级范围，未开放返回空数组。
-3. 发布数学引导 v2，在 H5 或小程序选「数学引导」、4 年级，新建会话并问「为什么需要通分」。测试同步、语音与 SSE；检查助教消息 metadata 的 teaching_version、teaching_skills 和 Trace 事件 teaching_selected。切换版本后下一轮重新取配置，已完成的请求重放不重算。普通聊天不额外调用模型，工具查询和管理端聊天不加载教学方法。
-4. [发布服务](application/services/teaching_releases.py)固定技能摘要、模型配置及场景参数，不保存密钥或提示正文。模型、网关版本、参数或技能内容变化后不再匹配时，仅停用教学增强，需重新审核。排查 teaching_version_stale、teaching_binding_error、teaching_skipped；发布查 teaching_release 并以数据库历史为准。紧急停用可在管理端操作或关闭开关重启。仅可回退兼容版本，不回滚模型或历史聊天。
+1. 在[管理端](../admin/README.md)显式绑定启用的 tutor_chat 模型，检查网关与场景参数。管理端可预览、测试规则及审核发布。仅回退到默认模型不满足技能准入。
+2. 首次发布前使用内置技能（教学版本 0）：数学引导 v2、作业提示、错因分析、复习规划。管理端发布或停用后只按最新记录执行，失配不回退内置。学生 GET `/api/v1/app/tutor/skills` 查看可用方法、学科和年级范围。
+3. 在 H5 或小程序选「数学引导」、4 年级，新建会话并问「为什么需要通分」。测试同步、语音与 SSE；检查助教消息 metadata 的 teaching_version、teaching_skills 和 Trace 事件 teaching_selected。切换版本后下一轮重新取配置，已完成的请求重放不重算。普通聊天不额外调用模型，工具查询和管理端聊天不加载教学方法。
+4. [发布服务](application/services/teaching_releases.py)固定技能摘要、模型配置及场景参数，不保存密钥或提示正文。模型、网关版本、参数或技能内容变化后不再匹配时，仅停用教学增强，需重新审核。排查 teaching_version_stale、teaching_binding_error、teaching_skipped；发布查 teaching_release 并以数据库历史为准。紧急停用可在管理端操作。仅可回退兼容版本，不回滚模型或历史聊天。
 5. 仅在独立空测试库运行 `pytest -q tests/test_teaching.py`，并发测试会提交独立事务。发布前另核验真实模型回答、语音、Trace 可查性及延迟，规则预览不能替代真实问答。
 
-## 学习记忆试点
+## 学习记忆
 
-1. 迁移新增 `memory_settings`、`student_memories`，不导入历史问答。仅测试环境设置 `AGENT_MEMORY_ENABLED=true`、`AGENT_MEMORY_ALLOWLIST=学生用户UUID,另一个学生用户UUID` 后重启服务。默认关闭，空名单不放行，与只读工具开关独立。
+1. 迁移新增 `memory_settings`、`student_memories`，不导入历史问答。学生个人授权默认关闭，服务端不代为开启。
 2. 测试学生在 H5 或小程序「我的 → 学习记忆」确认开启，设置数学讲解方式。换端使用同一已绑定账号，新建数学对话检查偏好；换英语、自由问答、其他账号或管理端应不带入。旧会话无学科时不推断。
-3. 更正后再次问答，关闭后验证不再召回、不能新增但仍能删除。清空不影响聊天记录。偏好按确认时间保留 90 天、目标 30 天，到期即不读，后台每小时清理。停用试点可关闭服务开关并重启；不会清空已有记录，需清空时先让本人执行。
+3. 更正后再次问答，关闭后验证不再召回、不能新增但仍能删除。清空不影响聊天记录。偏好按确认时间保留 90 天、目标 30 天，到期即不读，后台每小时清理。
 
 [学生接口](interfaces/api/app/memory.py) 前缀 `/api/v1/app/tutor/memory`：GET 读取本人设置、选项与条目；GET `/subjects` 只返回可选学科。PATCH/PUT `/settings` 设置开关，POST 新增，PATCH/PUT `/{id}` 更正，DELETE `/{id}` 或 DELETE 根路径删除。写请求携带最新 `epoch`（删除放在查询参数），更正另传 `version`；409 后重新获取并由本人确认，不能自动覆盖。
 
@@ -86,24 +85,24 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ### 学科对话与记忆建议
 
 - [消息保存](application/services/tutor_service.py) 在会话行上递增轮次。同学科上下文**仅限同一会话**，不把其他聊天拼入历史。启用学习记忆后，[本地规则](agent_runtime/memory_rules.py)只记录白名单主题、学生表述的状态和轮次，不保存摘要原文。仅补充滑出历史窗口的主题。测试：在数学会话说“通分我还没懂”，继续超过 20 轮，再检查模型请求；新会话不带该摘要。
-- 仅在新客户端发布后给测试账号额外开启 `AGENT_MEMORY_EXTRACT_ENABLED=true`，重启服务，学生再打开「从聊天中建议偏好」。试发“以后先给提示”，在聊天或个人页确认，随后换端检查。只处理新学科文字消息，不处理录音、带 `input_source=transcript` 的 H5 转写或历史重放。旧 H5 不标记转写来源，测试时请强制刷新。
+- 学生自主打开「从聊天中建议偏好」。试发“以后先给提示”，在聊天或个人页确认，随后换端检查。只处理新学科文字消息，不处理录音、带 `input_source=transcript` 的 H5 转写或历史重放。旧 H5 不标记转写来源，测试时请强制刷新。
 - PUT `/suggestions` 接收 enabled、epoch，POST `/candidates/{id}` 接收 accept、epoch。候选只保留 7 天，同学科同字段只留最新一条，不能直接参与召回。忽略、冲突替换、手动更正、删除来源会话、清空和停用均需回归；关闭建议不删除已确认项。删除来源会话使对应确认项失效；主动在设置更正后改为独立手动来源。
-- 同时通过只读任务与学习记忆两组服务开关和名单后，在数学对话问“今晚该复习什么？”。[本地复习建议](application/services/review_coach.py) 统计本学科非过期状态的自主任务和已发布且本人有进度的任务。关闭个人偏好后仍可问任务，但不再使用偏好。没有对应学科记录时提示补充章节，不根据自报分数诊断。Trace 运行类型 `review_plan`，模型调用次数 0。
+- 在数学对话问“今晚该复习什么？”。[本地复习建议](application/services/review_coach.py) 统计本学科非过期状态的自主任务和已发布且本人有进度的任务。关闭个人偏好后仍可问任务，但不再使用偏好。没有对应学科记录时提示补充章节，不根据自报分数诊断。Trace 运行类型 `review_plan`，模型调用次数 0。
 - [投影逻辑](application/services/memory_turns.py) 在消息事务的保存点内生成摘要和任务引用。入队本身失败时跳过该轮增强，排查 `memory_epoch_unavailable`、`tutor_memory_projection_skipped`。摘要不是知识掌握记录。清空或关闭学习记忆时清除摘要，聊天消息保留。
 
 ### 异步提取与整理
 
-- 上述记忆、提取开关及名单生效后，[消费者](application/services/memory_jobs.py)随 API 生命周期启动，不需要额外容器。新文字消息只对带明确长期意图前缀的短句入队，队列不复制正文。消费者校验授权代次、账号状态、学科、完整轮次、文本来源，用本地规则提取，不调用外部模型。学生修改设置时旧代次作业失效。删除会话会删除来源关联任务。服务级开关关闭只暂停消费，不等于个人撤销；重新开启时尚未过期的任务仍须重新核验。
+- [消费者](application/services/memory_jobs.py)随 API 生命周期启动，不需要额外容器。新文字消息只对带明确长期意图前缀的短句入队，队列不复制正文。消费者校验授权代次、账号状态、学科、完整轮次、文本来源，用本地规则提取，不调用外部模型。学生修改设置时旧代次作业失效。删除会话会删除来源关联任务。
 - 以来源消息唯一去重，按学生串行。PostgreSQL 短事务行锁在进程退出时自动释放，任务与候选同事务更新。失败间隔 2/4/8/16 秒，最多 5 次，随后标记 failed，不自动重放。按原请求 Trace 查询 `memory_job_processed`、`memory_job_retry`、`memory_job_failed`；循环故障查 `memory_worker_error`。检查积压：`SELECT status, count(*), min(created_at) FROM memory_jobs GROUP BY status;`。排障后由本人重新表达偏好，不手工重置过期记录。任务及候选按入队时间最多保留 7 天，每小时清理。
 - GET 学习记忆返回 processing（本人待处理会话 ID 列表）。有待处理作业时确认/忽略旧卡返回 409，稍后重新加载。两端最多间隔 500 ms 重查 5 次，聊天可继续，延迟结果到个人页查看。
 - 整理准入：首次整理或距上次整理至少 24 小时、有待确认项，并且至少 5 个不同的会话有新完成的学科问答（可属于同一学科）。仅删除过期、重复或证据失效的建议，不改已确认偏好。检查 `memory_organized`。使用专用空测试库执行 `pytest -q tests/test_memory_jobs.py`，测试会提交多个独立连接的事务，严禁指向业务库。
 
 ### 上下文预算与可选摘要模型
 
-1. [上下文预算](agent_runtime/context_budget.py)仅用于学习记忆试点账号的学科对话。根据已验证的上游窗口在 tutor_chat 场景「参数覆盖」配置，例如 `{"context_window":32768,"max_tokens":2048,"tokenizer":"o200k_base"}`。未指定有效窗口时采用 16384 的本地估算值，不是网关能力证明。窗口扣除 10% 和输出预留（默认 2048），包含系统提示、当前问题、完整历史和可选记忆。到 85% 后历史缩至约 70%，至少保留最近两轮；必要输入放不下则提示缩短问题。上游明确报超窗且未输出正文时，仅在请求确有缩减时额外重试一次。
+1. [上下文预算](agent_runtime/context_budget.py)用于学生学科对话。根据已验证的上游窗口在 tutor_chat 场景「参数覆盖」配置，例如 `{"context_window":32768,"max_tokens":2048,"tokenizer":"o200k_base"}`。未指定有效窗口时采用 16384 的本地估算值，不是网关能力证明。窗口扣除 10% 和输出预留（默认 2048），包含系统提示、当前问题、完整历史和可选记忆。到 85% 后历史缩至约 70%，至少保留最近两轮；必要输入放不下则提示缩短问题。上游明确报超窗且未输出正文时，仅在请求确有缩减时额外重试一次。
 2. 支持 cl100k_base、o200k_base；仅当已确认模型对应词表时配置。镜像构建时由 tiktoken 预取两份词表；本地开发设置可写的 `TIKTOKEN_CACHE_DIR` 后运行 `python -c "import tiktoken; [tiktoken.get_encoding(n) for n in ('cl100k_base','o200k_base')]"`。未指定或缺少词表时按 UTF-8 字节数保守估算。协议包装开销仍是估值。观察 Trace `tutor_context_budget` 的 counter、pressurePct、inputEstimate、inputLimit、pairs、compact。
-3. 可选：[摘要处理](application/services/session_summary.py)默认关闭。先在管理端绑定并审核 session_summary 模型，再对测试环境设置 `AGENT_SUMMARY_ENABLED=true` 并重启。沿用记忆名单及本人授权，不需要开启偏好提取。压力达 70% 且有至少两个主题才尝试后台分组，不回退默认模型。仅发送白名单主题、状态和临时编号；不发送聊天原文、账号、会话标识或偏好。不输出自由文本摘要。每进程至多 2 个作业，单会话限 1 个，12 秒超时；进程退出放弃在途作业，不保证跨进程只调用一次。
-4. 在白名单学科会话提到至少两个知识点后继续长聊。检查 `session_summary_finished`（stored、stale、unbound、disabled）或 `session_summary_skipped`，仅使用通过完整性校验、仍匹配会话及授权版本的分组。下一次召回只补充窗口外主题，生成失败仍用本地规则。关闭全局开关并重启可立即停止使用分组。测试覆盖见 `tests/test_context_budget.py`、`tests/test_model_protocol.py`、`tests/test_agent_access.py`。
+3. 可选：[摘要处理](application/services/session_summary.py)仅在本人授权记忆且显式绑定 session_summary 模型时调用，不需要开启偏好提取。压力达 70% 且有至少两个主题才尝试后台分组，不回退默认模型。仅发送白名单主题、状态和临时编号；不发送聊天原文、账号、会话标识或偏好。不输出自由文本摘要。每进程至多 2 个作业，单会话限 1 个，12 秒超时；进程退出放弃在途作业，不保证跨进程只调用一次。
+4. 在已授权的学科会话提到至少两个知识点后继续长聊。检查 `session_summary_finished`（stored、stale、unbound、disabled）或 `session_summary_skipped`，仅使用通过完整性校验、仍匹配会话及授权版本的分组。下一次召回只补充窗口外主题，生成失败仍用本地规则。解除模型绑定可停止新的模型分组。测试覆盖见 `tests/test_context_budget.py`、`tests/test_model_protocol.py`、`tests/test_agent_access.py`。
 
 ## 重试与语音
 

@@ -41,14 +41,12 @@ def test_explicit_choice_and_limits():
 
 
 @pytest_asyncio.fixture
-async def pilot(api, monkeypatch):
+async def pilot(api):
     client, db, actor, other, admin = api
     student = actor.sub
     assert (await client.get(ROOT)).status_code == 403
     actor.sub, actor.role = admin, "admin"
     cfg = get_settings()
-    monkeypatch.setattr(cfg, "agent_skills_enabled", True)
-    monkeypatch.setattr(cfg, "agent_skills_allowlist", student)
     models = ModelConfigService(db, cfg)
     provider = await models.create_provider(ModelProviderCreate(
         name="teaching-test", provider_type="openai_compatible", api_key="test-only",
@@ -61,6 +59,9 @@ async def pilot(api, monkeypatch):
     await db.flush()
     state = (await client.get(ROOT)).json()["data"]
     assert not state["bound"] and not state["history"]
+    actor.sub, actor.role = student, "student"
+    assert (await client.get("app/tutor/skills")).json()["data"] == []
+    actor.sub, actor.role = admin, "admin"
     binding = SceneModelBinding(scene_key="tutor_chat", model_config_id=model.id)
     db.add(binding)
     await db.flush()
@@ -68,6 +69,31 @@ async def pilot(api, monkeypatch):
     assert state["bound"] and "test-only" not in str(state)
     command = {"action": "publish", "expected_version": 0, "review_token": state["review_token"], "skills": REFS}
     return client, db, actor, student, admin, binding, command
+
+
+@pytest.mark.asyncio
+async def test_builtin_for_new_students_until_admin_disables(api, pilot):
+    from application.services import teaching_releases
+
+    client, db, actor, student, admin, binding, cmd = pilot
+    model = await ModelConfigService(db, get_settings()).resolve_model("tutor_chat")
+    conv = SimpleNamespace(scene="free_chat", context={
+        "subject": "math", "student_grade": 5, "teaching_skill": "guided_math",
+    })
+    overview = (await client.get(ROOT)).json()["data"]
+    assert not overview["history"] and set(overview["builtin_skills"]) == set(REFS)
+    for owner in (student, api[3]):
+        actor.sub, actor.role = owner, "student"
+        choices = (await client.get("app/tutor/skills")).json()["data"]
+        assert {item["id"] for item in choices} == {ref.split("@")[0] for ref in REFS}
+        prompt, meta = await teaching_releases.resolve(db, owner, conv, "通分是什么？", model)
+        assert teaching.BY_REF["guided_math@2"].body in prompt
+        assert meta == {"teaching_version": 0, "teaching_skills": ["guided_math@2"]}
+    actor.sub, actor.role = admin, "admin"
+    stop = dict(cmd, action="disable", skills=[])
+    assert (await client.post(ROOT + "/releases", json=stop)).status_code == 200
+    actor.sub, actor.role = student, "student"
+    assert (await client.get("app/tutor/skills")).json()["data"] == []
 
 
 @pytest.mark.asyncio
@@ -142,21 +168,24 @@ async def test_sync_voice_stream_pin_and_fallback(pilot, monkeypatch):
     assert len(prompts) == 3 and all(body in p and "语种规则" in p for p in prompts)
     answers = list(await db.scalars(select(Message).where(Message.conversation_id == cid, Message.role == "assistant")))
     assert len(answers) == 3 and all(m.metadata_["teaching_version"] == 1 for m in answers)
-    cfg = get_settings()
-    monkeypatch.setattr(cfg, "agent_skills_enabled", False)
+    actor.sub, actor.role = admin, "admin"
+    url = ROOT + "/releases"
+    stop = dict(cmd, action="disable", skills=[], expected_version=1)
+    assert (await client.post(url, json=stop)).status_code == 200
+    actor.sub, actor.role = student, "student"
     assert (await client.get("app/tutor/skills")).json()["data"] == []
-    monkeypatch.setattr(cfg, "agent_skills_enabled", True)
-    monkeypatch.setattr(cfg, "agent_skills_allowlist", "")
     await client.post(path + "/messages/sync", json={"content": question})
     assert len(prompts) == 4 and body not in prompts[-1]
-    monkeypatch.setattr(cfg, "agent_skills_allowlist", student)
+    actor.sub, actor.role = admin, "admin"
+    assert (await client.post(url, json=dict(cmd, expected_version=2))).status_code == 200
+    actor.sub, actor.role = student, "student"
     binding.param_overrides = {"max_tokens": 321}
     await db.flush()
     await client.post(path + "/messages/sync", json={"content": question})
     assert len(prompts) == 5 and body not in prompts[-1]
     binding.param_overrides = {}
     await db.flush()
-    row = await db.get(AgentVersion, ("study_tutor", 1))
+    row = await db.get(AgentVersion, ("study_tutor", 3))
     row.manifest = dict(row.manifest, body="injected")
     await db.flush()
     await client.post(path + "/messages/sync", json={"content": question})

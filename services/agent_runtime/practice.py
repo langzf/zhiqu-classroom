@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 class PracticeScope:
     period: str
     subject: str
+    records_only: bool = False
 
 
 def practice_intent(content, subjects, conversation_subject=None):
@@ -18,14 +19,14 @@ def practice_intent(content, subjects, conversation_subject=None):
     match = re.fullmatch(
         rf"(?:请|帮我|请帮我)?(?:根据|查看|查询|看看|查一下)?(?:我(?:的)?)?"
         rf"(?P<week>本周|这周|上周)(?:我)?的?(?P<subject>{subject_pattern})?(?:的)?练习"
-        r"(?:记录|情况|做得怎么样|错了几道题?|错在哪|错因分析)?"
+        r"(?P<detail>记录|情况|做得怎么样|错了几道题?|错在哪|错因分析)?"
         r"(?:[，,]?(?:今天|今晚)?(?:只)?(?:给我一个复习建议|该复习什么|练什么|怎么复习))?[？?。！!]*",
         text,
     )
     if not match:
         return None
     subject = names.get(match["subject"], conversation_subject)
-    return PracticeScope("上周" if match["week"] == "上周" else "本周", subject or "")
+    return PracticeScope("上周" if match["week"] == "上周" else "本周", subject or "", match["detail"] in (None, "记录"))
 
 
 def week_window(period: str, now: datetime, zone: str | None):

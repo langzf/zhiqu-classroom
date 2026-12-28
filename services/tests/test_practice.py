@@ -8,7 +8,6 @@ from agent_runtime.practice import week_window
 from application.services.learning_core_service import LearningCoreService
 from application.services.practice_review import scope_for
 from application.services.tutor_service import TutorService
-from config import get_settings
 from infrastructure.persistence.models import (
     AgentRun, Chapter, KnowledgePoint, LearningTask, MasteryRecord, StudentProfile, Textbook,
 )
@@ -26,18 +25,14 @@ def test_scope_and_half_open_week():
     # Sunday daylight-saving transition: a calendar week need not have 168 hours.
     first, last, name = week_window("上周", datetime(2026, 3, 10, tzinfo=timezone.utc), "America/New_York")
     assert name == "America/New_York" and last.timestamp() - first.timestamp() == 167 * 3600
-    assert scope_for("根据我本周的数学练习，今天只给我一个复习建议", "english").subject == "math"
+    assert scope_for("根据我本周的数学练习记录，今天只给我一个复习建议", "english").subject == "math"
     assert scope_for("我这周练习情况", "english").subject == "english"
+    assert scope_for("我这周数学练习记录", None).records_only
+    for suffix in ("情况", "做得怎么样", "错了几道", "错在哪", "错因分析"):
+        assert not scope_for("我这周数学练习" + suffix, None).records_only
     assert not scope_for("帮我查一下其他同学本周数学练习", None)
     assert not scope_for("我本月的数学练习", None)
     assert not scope_for("给我生成本周数学练习", "math")
-
-
-def setup_pilot(monkeypatch, student):
-    cfg = get_settings()
-    monkeypatch.setattr(cfg, "agent_progress_enabled", True)
-    monkeypatch.setattr(cfg, "agent_progress_allowlist", student)
-    monkeypatch.setattr(cfg, "agent_practice_enabled", True)
 
 
 def point(name="通分", subject="math", grade="grade_4-grade_6"):
@@ -82,10 +77,9 @@ async def test_submission_window_ownership_and_visibility(api):
 
 
 @pytest.mark.asyncio
-async def test_real_submission_and_local_query(api, monkeypatch):
+async def test_real_submission_and_local_query(api):
     client, db, actor, other, admin = api
     student = actor.sub
-    setup_pilot(monkeypatch, student)
     kp = point()
     db.add_all([kp, StudentProfile(user_id=student, grade="grade_5", time_zone="Asia/Shanghai")])
     await db.flush()
@@ -113,32 +107,27 @@ async def test_real_submission_and_local_query(api, monkeypatch):
     assert not await db.scalar(select(MasteryRecord).where(MasteryRecord.student_id == student))
     path = f"app/tutor/conversations/{conv.id}/messages"
     for _ in range(2):
-        stream = await client.post(path, json={"content": "我本周的练习情况"},
+        stream = await client.post(path, json={"content": "我本周的练习记录"},
                                    headers={"Idempotency-Key": "practice-replay-01"})
         assert "通分" in stream.text and "[DONE]" in stream.text
     runs = list(await db.scalars(select(AgentRun).where(AgentRun.conversation_id == conv.id)))
     assert len(runs) == 2 and all(r.tool == "practice_submissions" and r.turns == 0 for r in runs)
     for extended in (True, False):
         assert await service._load_history(conv.id, extended=extended) == []
-    _, none = await service.send_message(conv.id, "我本周的英语练习情况")
+    _, none = await service.send_message(conv.id, "我本周的英语练习记录")
     assert "没有查到" in none.content and "通分" not in none.content
     not_student = TutorService(db, student_id=student, is_student=False)
     assert await not_student._local_review(conv, question) is None
     assert await not_student._pilot_reply(conv, "我的自主学习任务完成了多少？", None, None) is None
-    monkeypatch.setattr(get_settings(), "agent_practice_enabled", False)
-    assert await service._local_review(conv, question) is None
-    monkeypatch.setattr(get_settings(), "agent_practice_enabled", True)
-    monkeypatch.setattr(get_settings(), "agent_progress_allowlist", other)
-    assert await service._local_review(conv, question) is None
+    _, verified = await service.send_message(conv.id, "我本周的数学练习错在哪？")
+    assert "未查到" in verified.content and "97分" not in verified.content
     assert not await LearningCoreService(db).practice_profile(str(uuid4()))
 
 
 @pytest.mark.asyncio
-async def test_reviewed_choice_end_to_end(api, monkeypatch):
+async def test_reviewed_choice_end_to_end(api):
     client, db, actor, other, admin = api
     student = actor.sub
-    setup_pilot(monkeypatch, student)
-    monkeypatch.setattr(get_settings(), "agent_verified_practice_enabled", True)
     kp = point()
     db.add_all([kp, StudentProfile(user_id=student, grade="grade_5"), StudentProfile(user_id=other, grade="grade_5")])
     await db.flush()

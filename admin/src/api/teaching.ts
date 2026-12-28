@@ -27,7 +27,7 @@ export interface Release {
 export interface Overview {
   catalog: Skill[];
   history: Release[];
-  pilot: boolean;
+  builtin_skills: string[];
   bound: boolean;
   model_name: string | null;
   review_token: string;

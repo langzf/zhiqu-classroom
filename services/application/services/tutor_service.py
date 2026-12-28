@@ -322,20 +322,21 @@ class TutorService:
 
     async def _local_review(self, conv, content):
         from application.services.agent_pilot import execute_pilot
-        from application.services.review_coach import review_enabled, review_intent
+        from application.services.review_coach import review_intent
         from application.services import practice_review
 
-        if self.is_student and practice_review.enabled(self.student_id):
-            scope = practice_review.scope_for(content, TutorContext.from_stored(conv.context).get("subject"))
-            if scope:
-                if not scope.subject:
-                    return ProgressAnswer("请指定练习学科，例如“我本周的数学练习情况”。", "missing_subject", 0)
-                from config import get_settings
-                tool = "my_practice" if get_settings().agent_verified_practice_enabled else "practice_submissions"
-                return await execute_pilot(self.db, self.student_id, conv.id, content,
-                                           tool, None, None, practice_scope=scope)
+        if not self.is_student or not self.student_id:
+            return None
 
-        if self.is_student and review_intent(content) and review_enabled(self.student_id):
+        scope = practice_review.scope_for(content, TutorContext.from_stored(conv.context).get("subject"))
+        if scope:
+            if not scope.subject:
+                return ProgressAnswer("请指定练习学科，例如“我本周的数学练习情况”。", "missing_subject", 0)
+            tool = "practice_submissions" if scope.records_only else "my_practice"
+            return await execute_pilot(self.db, self.student_id, conv.id, content,
+                                       tool, None, None, practice_scope=scope)
+
+        if review_intent(content):
             subject = self._subject(conv)
             if not subject:
                 return ProgressAnswer("请在学科对话中提问，或告诉我想复习的章节。", "missing_subject", 0)

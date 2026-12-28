@@ -39,7 +39,7 @@ async def release_skills(data: TeachingRelease, db: DbSession, user: AdminUser):
     return ok(await teaching_releases.release(db, user.sub, data))
 
 
-@router.get("/runs", summary="查询只读试点的执行和日志投递状态")
+@router.get("/runs", summary="查询只读工具的执行和日志投递状态")
 async def list_runs(db: DbSession, user: AdminUser, trace_id: str | None = None,
                     limit: int = Query(20, ge=1, le=100)):
     stmt = select(

@@ -3,8 +3,7 @@ import re
 
 from sqlalchemy import func, select, union_all
 
-from application.services.student_memory import SUBJECT_NAMES, available
-from config import get_settings
+from application.services.student_memory import SUBJECT_NAMES
 from infrastructure.persistence.models import LearningTask, MemorySettings, StudentMemory, Task, TaskProgress
 
 GOALS = {
@@ -24,12 +23,6 @@ def review_intent(text):
         r"(?:根据我(?:的)?(?:学习情况|任务进度)[，,]?)?(?:我)?(?:今天|今晚)?(?:该|应该)?复习什么[？?。！!]*"
         r"|(?:请)?给我一个复习建议[？?。！!]*", re.sub(r"\s+", "", text)
     ))
-
-
-def review_enabled(student_id):
-    cfg = get_settings()
-    return (available(student_id) and cfg.agent_progress_enabled
-            and student_id in {x.strip() for x in cfg.agent_progress_allowlist.split(",")})
 
 
 async def review_answer(db, student_id, subject):

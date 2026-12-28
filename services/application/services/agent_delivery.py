@@ -110,9 +110,6 @@ async def _drain(settings):
 @asynccontextmanager
 async def agent_lifespan(app):
     settings = get_settings()
-    if not settings.agent_progress_enabled:
-        yield
-        return
     task = asyncio.create_task(_drain(settings))
     try:
         yield

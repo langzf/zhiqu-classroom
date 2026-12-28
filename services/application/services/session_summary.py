@@ -61,7 +61,7 @@ async def generate(student_id, cid, subject, epoch):
     from application.services.student_memory import available
 
     cfg = get_settings()
-    if not cfg.agent_summary_enabled or not available(student_id):
+    if not available(student_id):
         return "disabled"
     scope = valid_scope(student_id, cid, subject, epoch)
     async with async_session_factory() as db:
@@ -84,8 +84,6 @@ async def generate(student_id, cid, subject, epoch):
     if result.finish_reason != "stop" or len(result.content) > 2048:
         raise ValueError("incomplete grouping")
     groups = verified_groups(json.loads(result.content), len(data))
-    if not cfg.agent_summary_enabled or not available(student_id):
-        return "disabled"
     async with async_session_factory.begin() as db:
         current = await ModelConfigService(db, cfg).resolve_model("session_summary")
         if current.config_revision != config.config_revision:

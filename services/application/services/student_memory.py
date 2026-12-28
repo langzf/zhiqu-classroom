@@ -9,7 +9,6 @@ from sqlalchemy.dialects.postgresql import insert
 
 from agent_runtime.memory_rules import summary_context
 from application.services import memory_jobs, session_summary
-from config import get_settings
 from infrastructure.persistence.database import async_session_factory
 from infrastructure.persistence.models import (
     Conversation, ConversationSummary, MemoryCandidate, MemoryJob, MemorySettings, Message, StudentMemory,
@@ -35,10 +34,7 @@ FIELDS = {
 
 
 def available(student_id: str | None) -> bool:
-    cfg = get_settings()
-    return bool(student_id and cfg.agent_memory_enabled and student_id in {
-        item.strip() for item in cfg.agent_memory_allowlist.split(",") if item.strip()
-    })
+    return bool(student_id)
 
 
 def _conflict():
@@ -75,11 +71,10 @@ class StudentMemoryService:
         )
         rows = (await self.db.execute(stmt)).all()
         setting = rows[0][0] if rows else None
-        extract = get_settings().agent_memory_extract_enabled
         suggestions = bool(setting and setting.enabled and setting.suggestions)
         candidates = []
         processing = []
-        if suggestions and extract:
+        if suggestions:
             processing = list(await self.db.scalars(
                 select(Message.conversation_id).join(MemoryJob, MemoryJob.source_id == Message.id)
                 .join(Conversation, Message.conversation_id == Conversation.id)
@@ -102,7 +97,7 @@ class StudentMemoryService:
             ]
         return {
             "available": True, "enabled": bool(setting and setting.enabled),
-            "extract_available": extract, "suggestions": suggestions, "candidates": candidates,
+            "extract_available": True, "suggestions": suggestions, "candidates": candidates,
             "processing": processing,
             "epoch": setting.epoch if setting else 0,
             "subjects": SUBJECT_NAMES, "fields": FIELDS,
@@ -116,7 +111,7 @@ class StudentMemoryService:
 
     async def _lock(self, epoch: int):
         if not available(self.student_id):
-            raise ForbiddenError("学习记忆暂未开放")
+            raise ForbiddenError("请先登录学生账号")
         await self.db.execute(insert(MemorySettings).values(
             student_id=self.student_id, enabled=False, epoch=0,
         ).on_conflict_do_nothing())
@@ -158,8 +153,8 @@ class StudentMemoryService:
 
     async def toggle_suggestions(self, epoch, enabled):
         setting = await self._lock(epoch)
-        if enabled and not (setting.enabled and get_settings().agent_memory_extract_enabled):
-            raise ForbiddenError("记忆建议暂未开放")
+        if enabled and not setting.enabled:
+            raise ForbiddenError("请先开启学习记忆")
         setting.suggestions = enabled
         if not enabled:
             await self.db.execute(delete(MemoryCandidate).where(MemoryCandidate.student_id == self.student_id))
@@ -167,7 +162,7 @@ class StudentMemoryService:
 
     async def decide(self, epoch, candidate_id, accept):
         setting = await self._lock(epoch)
-        if not (setting.enabled and setting.suggestions and get_settings().agent_memory_extract_enabled):
+        if not (setting.enabled and setting.suggestions):
             raise ForbiddenError("记忆建议未开启")
         candidate = await self.db.scalar(
             select(MemoryCandidate).join(Message).join(Conversation).where(
@@ -288,7 +283,7 @@ async def _read(student_id, subject, conversation_id=None, before=None, prepare=
         if conversation_id and before and rows:
             _, topics, focus, epoch = rows[0]
             groups = None
-            if get_settings().agent_summary_enabled and topics and len(topics) >= 2:
+            if topics and len(topics) >= 2:
                 if focus:
                     try:
                         groups = session_summary.verified_groups(focus, len(topics))
@@ -338,9 +333,7 @@ async def memory_lifespan(app):
                                    meta={"exceptionType": type(exc).__name__})
             await asyncio.sleep(3600)
 
-    tasks = [asyncio.create_task(cleanup())]
-    if memory_jobs.enabled():
-        tasks.append(asyncio.create_task(memory_jobs.run_worker()))
+    tasks = [asyncio.create_task(cleanup()), asyncio.create_task(memory_jobs.run_worker())]
     try:
         yield
     finally:

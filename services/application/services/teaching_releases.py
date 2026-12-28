@@ -13,6 +13,7 @@ from shared.logging import report_trace_event
 from shared.tutor_context import TutorContext
 
 AGENT = "study_tutor"
+BUILTIN = ("guided_math@2", "homework_hint@1", "error_review@1", "review_plan@1")
 
 
 def _route(model):
@@ -44,7 +45,12 @@ def _review_token(route):
 
 
 def _validated(row, route):
-    if not route or row.action not in ("publish", "rollback"):
+    if not route:
+        return None
+    # Only a fresh installation uses the repository defaults. Never override a stop or stale release.
+    if row is None:
+        return teaching.selection(BUILTIN)
+    if row.action not in ("publish", "rollback"):
         return None
     try:
         skills = teaching.selection(row.manifest["skills"])
@@ -61,7 +67,6 @@ def _recent():
 
 async def overview(db):
     route, name = await _binding(db)
-    cfg = get_settings()
     rows = list(await db.scalars(_recent().limit(50)))
     history = [{
         "version": r.version, "action": r.action, "source_version": r.source_version,
@@ -69,7 +74,7 @@ async def overview(db):
         "approved_by": r.approved_by, "created_at": r.created_at,
     } for r in rows]
     return {"history": history, "catalog": [asdict(s) for s in teaching.CATALOG],
-            "pilot": cfg.agent_skills_enabled and bool(cfg.agent_skills_allowlist.strip()),
+            "builtin_skills": list(BUILTIN),
             "bound": bool(route), "model_name": name if route else None, "review_token": _review_token(route)}
 
 
@@ -99,7 +104,7 @@ async def release(db, admin, data):
     if data.expected_version != version:
         raise ConflictError("教学技能已有新版本，请刷新后重新审核")
     if data.action == "disable":
-        if not current or current.action == "disable" or data.skills or data.source_version:
+        if (current and current.action == "disable") or data.skills or data.source_version:
             raise ValidationError("当前没有可停用的版本或参数有误")
         manifest = {}
     else:
@@ -127,18 +132,11 @@ async def release(db, admin, data):
     return {"version": row.version}
 
 
-def _allowed(student):
-    cfg = get_settings()
-    return cfg.agent_skills_enabled and student and student in {
-        entry.strip() for entry in cfg.agent_skills_allowlist.split(",")
-    }
-
-
 async def options(db, student):
-    if not _allowed(student):
+    if not student:
         return []
     row = await db.scalar(_recent().limit(1))
-    if not row or row.action == "disable":
+    if row and row.action == "disable":
         return []
     route, _ = await _binding(db)
     return [{"id": s.ref.split("@")[0], "title": s.title, "subject": s.subject,
@@ -147,22 +145,24 @@ async def options(db, student):
 
 
 async def resolve(db, student, conv, question, model):
-    if not _allowed(student):
+    if not student:
         return "", {}
     try:
         async with db.begin_nested():
             async with asyncio.timeout(0.3):
                 row = await db.scalar(_recent().limit(1))
-        if not row or row.action == "disable":
+        if row and row.action == "disable":
             return "", {}
         skills = _validated(row, _route(model))
         if not skills:
+            if row is None:
+                return "", {}
             report_trace_event(level="warn", message="teaching_version_stale", meta={"version": row.version})
             return "", {}
         eligible, chosen = teaching.match(skills, conv.scene, TutorContext.from_stored(conv.context), question)
         if not eligible:
             return "", {}
-        meta = {"teaching_version": row.version, "teaching_skills": [s.ref for s in chosen]}
+        meta = {"teaching_version": row.version if row else 0, "teaching_skills": [s.ref for s in chosen]}
         report_trace_event(level="info", message="teaching_selected", meta=meta)
         return teaching.guidance(eligible, chosen), meta
     except Exception as exc:

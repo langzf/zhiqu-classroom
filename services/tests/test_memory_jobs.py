@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from application.services import memory_jobs as jobs
 from application.services.student_memory import StudentMemoryService
 from application.services.tutor_service import TutorService
-from config import get_settings
 from infrastructure.persistence.models import MemoryCandidate, MemoryJob, MemorySettings, Message, User
 from shared.exceptions import ConflictError
 
@@ -26,10 +25,6 @@ async def queue(monkeypatch):
     engine = create_async_engine(url)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     owner = str(uuid4())
-    cfg = get_settings()
-    monkeypatch.setattr(cfg, "agent_memory_enabled", True)
-    monkeypatch.setattr(cfg, "agent_memory_extract_enabled", True)
-    monkeypatch.setattr(cfg, "agent_memory_allowlist", owner)
     monkeypatch.setattr(TutorService, "_call_llm", AsyncMock(return_value={"content": "收到"}))
     monkeypatch.setattr(jobs, "async_session_factory", sessions)
     try:

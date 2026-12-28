@@ -6,7 +6,6 @@ from sqlalchemy.dialects.postgresql import insert
 
 from agent_runtime.memory_rules import preference_intent, summarize
 from application.services.student_memory import available
-from config import get_settings
 from infrastructure.persistence.models import (
     ConversationSummary, MemoryCandidate, MemoryJob, MemorySettings, Message, StudentMemory,
 )
@@ -58,8 +57,7 @@ async def project_turn(db, student_id, subject, epoch, question, answer):
             summary.covered_turn_seq = question.turn_seq
             summary.revision += 1
             summary.memory_epoch = epoch
-            if (settings.suggestions and get_settings().agent_memory_extract_enabled
-                    and preference_intent(question.content)):
+            if settings.suggestions and preference_intent(question.content):
                 trace = trace_id_var.get()
                 await db.execute(insert(MemoryJob).values(
                     student_id=student_id, source_id=question.id, subject=subject, epoch=epoch,

@@ -29,21 +29,18 @@ async def test_memory_access_versions_and_forgetting(api, monkeypatch):
     from datetime import timedelta
     from sqlalchemy import update
     from application.services import student_memory as memory
-    from config import get_settings
     from infrastructure.persistence.models import StudentMemory
 
     client, db, actor, other, admin = api
     student = actor.sub
-    cfg = get_settings()
     url = "app/tutor/memory"
     toggle = url + "/settings"
     consent = {"enabled": True, "epoch": 0}
     pref = {"subject": "math", "key": "style", "value": "hint"}
-    monkeypatch.setattr(cfg, "agent_memory_enabled", True)
-    monkeypatch.setattr(cfg, "agent_memory_allowlist", "")
-    assert not (await client.get(url)).json()["data"]["available"]
-    assert (await client.patch(toggle, json=consent)).status_code == 403
-    monkeypatch.setattr(cfg, "agent_memory_allowlist", f"{student},{other}")
+    initial = (await client.get(url)).json()["data"]
+    assert initial["available"] and initial["extract_available"]
+    assert not initial["enabled"] and not initial["suggestions"]
+    assert (await client.put(url + "/suggestions", json=consent)).status_code == 403
     assert "no-store" in (await client.get(url)).headers["cache-control"]
     assert (await client.post(url, json=dict(pref, epoch=0))).status_code == 403
     assert (await client.get(url + "/subjects")).json()["data"] == {}
@@ -111,15 +108,10 @@ async def test_turn_summaries_and_suggestion_lifecycle(api, monkeypatch):
     from datetime import timedelta
     from application.services import student_memory as memory
     from application.services.memory_turns import project_turn
-    from config import get_settings
     from infrastructure.persistence.models import ConversationSummary, MemoryCandidate
 
     client, db, actor, other, _ = api
     student = actor.sub
-    cfg = get_settings()
-    monkeypatch.setattr(cfg, "agent_memory_enabled", True)
-    monkeypatch.setattr(cfg, "agent_memory_allowlist", f"{student},{other}")
-    monkeypatch.setattr(cfg, "agent_memory_extract_enabled", False)
     monkeypatch.setattr(TutorService, "_call_llm", AsyncMock(return_value={
         "content": "以后分步讲解", "model_name": "test"}))
 
@@ -135,8 +127,6 @@ async def test_turn_summaries_and_suggestion_lifecycle(api, monkeypatch):
     svc = TutorService(db, student_id=student, is_student=True)
     await client.put(url + "/settings", json={"epoch": 0, "enabled": True})
     opt_in = {"epoch": 1, "enabled": True}
-    assert (await client.put(url + "/suggestions", json=opt_in)).status_code == 403
-    monkeypatch.setattr(cfg, "agent_memory_extract_enabled", True)
     await svc.send_message(cid, "以后分步讲解")
     assert not (await client.get(url)).json()["data"]["candidates"]
     assert (await client.put(url + "/suggestions", json=opt_in)).json()["data"]["suggestions"]
@@ -225,9 +215,6 @@ async def test_summary_binding_checked_evidence_and_stale_results(api, monkeypat
 
     _, db, actor, other, _ = api
     cfg = get_settings()
-    monkeypatch.setattr(cfg, "agent_memory_enabled", True)
-    monkeypatch.setattr(cfg, "agent_memory_allowlist", f"{actor.sub},{other}")
-    monkeypatch.setattr(cfg, "agent_summary_enabled", True)
     models = ModelConfigService(db, cfg)
     provider = await models.create_provider(ModelProviderCreate(
         name="summary-test", provider_type="openai_compatible", api_key="test-only",
@@ -310,15 +297,10 @@ async def test_stream_source_retry_and_memory_fallback(api, monkeypatch):
     from unittest.mock import AsyncMock
     from application.services.model_config_service import ModelConfigService
     from application.services.student_memory import StudentMemoryService
-    from config import get_settings
     from infrastructure.external.llm_client import LLMClient
     from infrastructure.persistence.models import ConversationSummary
 
     client, db, actor, _, _ = api
-    cfg = get_settings()
-    monkeypatch.setattr(cfg, "agent_memory_enabled", True)
-    monkeypatch.setattr(cfg, "agent_memory_allowlist", actor.sub)
-    monkeypatch.setattr(cfg, "agent_memory_extract_enabled", True)
     memory = StudentMemoryService(db, actor.sub)
     await memory.toggle(0, True)
     await memory.toggle_suggestions(1, True)
@@ -357,13 +339,8 @@ async def test_stream_source_retry_and_memory_fallback(api, monkeypatch):
 @pytest.mark.asyncio
 async def test_memory_revoked_while_gateway_running(api, monkeypatch):
     from application.services.student_memory import StudentMemoryService
-    from config import get_settings
     from infrastructure.persistence.models import ConversationSummary
     _, db, actor, _, _ = api
-    cfg = get_settings()
-    monkeypatch.setattr(cfg, "agent_memory_enabled", True)
-    monkeypatch.setattr(cfg, "agent_memory_allowlist", actor.sub)
-    monkeypatch.setattr(cfg, "agent_memory_extract_enabled", True)
     svc = TutorService(db, student_id=actor.sub, is_student=True)
     conv = await svc.create_conversation(student_id=actor.sub, scene="free_chat", context={"subject": "math"})
     memory = StudentMemoryService(db, actor.sub)
@@ -381,16 +358,11 @@ async def test_memory_revoked_while_gateway_running(api, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_review_uses_bound_tasks_without_scores_or_model(api, monkeypatch):
+async def test_review_uses_bound_tasks_without_scores_or_model(api):
     from application.services.student_memory import StudentMemoryService
-    from config import get_settings
     from infrastructure.persistence.models import AgentRun, TaskProgress
 
     client, db, actor, other, admin = api
-    cfg = get_settings()
-    for flag in ("agent_progress", "agent_memory"):
-        monkeypatch.setattr(cfg, flag + "_enabled", True)
-        monkeypatch.setattr(cfg, flag + "_allowlist", actor.sub)
     svc = TutorService(db, student_id=actor.sub, is_student=True)
     conv = await svc.create_conversation(student_id=actor.sub, scene="free_chat", context={"subject": "math"})
     memory = StudentMemoryService(db, actor.sub)
@@ -600,8 +572,6 @@ async def test_probe_gate_and_pilot(api, monkeypatch):
     monkeypatch.setattr(settings, "agent_gateway_version", "new-channel")
     assert not (await client.get(url)).json()["data"]["ready"]
     monkeypatch.setattr(settings, "agent_gateway_version", original)
-    monkeypatch.setattr(settings, "agent_progress_enabled", True)
-    monkeypatch.setattr(settings, "agent_progress_allowlist", student)
     actor.role, actor.sub = "student", student
     question = "我的自主学习任务完成了多少？"
     root = "app/tutor/conversations"

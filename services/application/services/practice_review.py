@@ -7,13 +7,6 @@ from agent_runtime.progress import ProgressAnswer
 from application.services.content_service import ContentService
 from application.services.learning_core_service import LearningCoreService
 from application.services.student_memory import SUBJECT_NAMES
-from config import get_settings
-
-
-def enabled(student):
-    cfg = get_settings()
-    return bool(student and cfg.agent_progress_enabled and cfg.agent_practice_enabled and
-                student in {v.strip() for v in cfg.agent_progress_allowlist.split(",")})
 
 
 def scope_for(content, subject):
@@ -50,7 +43,7 @@ def _verified_answer(rows, period, name, tz):
 
 
 async def submission_answer(db, student, scope, *, verified=False):
-    if not enabled(student) or scope.subject not in SUBJECT_NAMES:
+    if not student or scope.subject not in SUBJECT_NAMES:
         raise ValueError("practice scope unavailable")
     service = LearningCoreService(db)
     profile = await service.practice_profile(student)
@@ -62,8 +55,6 @@ async def submission_answer(db, student, scope, *, verified=False):
     cutoff = f"{end:%m-%d %H:%M} 前" if scope.period == "上周" else "查询时"
     period = f"{scope.period}（{zone}，{start:%Y-%m-%d} 起，至{cutoff}）"
     if verified:
-        if not get_settings().agent_verified_practice_enabled:
-            raise ValueError("verified practice unavailable")
         if not ContentService.visible_grade_ranges(profile.grade):
             return ProgressAnswer(unavailable, "missing_grade", 0)
         verified_rows = await service.verified_practice(student, profile.grade, [scope.subject, name], start, end)
