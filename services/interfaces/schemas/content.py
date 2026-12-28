@@ -10,7 +10,7 @@ from datetime import datetime
 from uuid import UUID
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from interfaces.schemas.base import OrmBase
 
@@ -22,7 +22,7 @@ class TextbookCreate(BaseModel):
     title: str = Field(..., max_length=200)
     subject: str = Field(...)
     grade_range: str = Field(..., description="grade_7-grade_9")
-    source_file_url: str = Field(..., description="MinIO 文件 URL")
+    source_file_url: str = Field(..., max_length=500, pattern=r"^textbooks/[^:]+\.(?:pdf|docx)$")
 
 
 class TextbookUpdate(BaseModel):
@@ -43,6 +43,12 @@ class TextbookOut(OrmBase):
     cover_url: Optional[str] = None
     parse_status: str
     created_at: datetime
+
+
+class AdminTextbookOut(TextbookOut):
+    parse_error: Optional[str] = None
+    chapter_count: Optional[int] = None
+    page_count: Optional[int] = None
 
 
 class TextbookDetail(TextbookOut):
@@ -79,13 +85,23 @@ class KnowledgePointOut(OrmBase):
     tags: Optional[dict] = None
 
 
-class KnowledgePointCreate(BaseModel):
-    chapter_id: UUID
+class PointDraft(BaseModel):
     title: str = Field(..., max_length=200)
     description: Optional[str] = None
     difficulty: int = Field(default=3, ge=1, le=5)
     bloom_level: Optional[str] = None
     tags: Optional[dict] = None
+
+    @field_validator("title")
+    @classmethod
+    def valid_title(cls, value):
+        if not value.strip():
+            raise ValueError("请输入知识点名称")
+        return value.strip()
+
+
+class KnowledgePointCreate(PointDraft):
+    chapter_id: UUID
 
 
 # ── Vector Search ─────────────────────────────────────

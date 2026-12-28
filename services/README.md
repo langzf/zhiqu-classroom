@@ -7,10 +7,16 @@
 | 模块 | 目录 | 职责 |
 |------|------|------|
 | 用户 | `user_profile/` | 认证、用户管理、家长绑定 |
-| 内容 | `content_engine/` | 教材上传、解析、知识点、向量化 |
+| 内容 | `application/services/content_service.py` | 教材目录、知识点、练习选题 |
 | AI 辅导 | `ai_tutor/` | 对话管理、RAG 检索增强 |
 | 学习 | `learning_core/` | 学习任务、进度记录 |
 | 共享 | `shared/` | 基类、统一响应、JWT、异常处理 |
+
+## 教材导入
+
+- [管理端接口](interfaces/api/admin/content.py)：管理员以 multipart POST `/api/v1/admin/content/textbooks/upload`，传 file、title、subject、grade_range（grade_1 至 grade_12）。PDF / DOCX 最大 50 MiB。先写 MinIO，再保存 pending 记录。无需新增表或独立队列。
+- [后台任务](application/services/textbook_import.py) 随 API 启停，行锁领取任务；超过 5 分钟的 parsing 可重新领取，以 attempt 防止旧任务覆盖。章节和 completed 同一事务提交。失败保留原件，POST `/api/v1/admin/content/textbooks/{id}/parse` 重试。Trace 按 textbookId 和上传或重试的 traceId 查 textbook_parse_failed、stage 和 exceptionType。
+- [本地解析](infrastructure/external/textbook_parser.py)：PDF 优先书签、印刷目录，再按标题或页拆分；纯扫描件需先 OCR。DOCX 读取标题、段落和表格。上传不调用模型。管理员主动请求章节候选才向独立绑定的 knowledge_extract 发送章节标题与至多 10000 字正文；候选不自动入库。回归测试见 [test_textbook_import.py](tests/test_textbook_import.py)，只使用独立测试库。
 
 ## 快速启动
 

@@ -1,5 +1,7 @@
 # App（学生端）
 
+「学习 → [教材详情](src/pages/TextbookDetailPage.tsx) → [章节](src/pages/ChapterDetailPage.tsx)」显示已解析教材的目录及管理员确认的知识点。教材详情使用 `/textbook/:id`，章节使用 `/chapter/:id`，不展示模型候选。
+
 「学习 → 单选练习」展示本人已分配的审核题，与教师任务分栏。提交后查看标准答案和解析。接口与评分规则见[后端手册](../services/README.md)。
 
 [新建会话](src/pages/ChatPage.tsx)对所有学生展示可用教学方法；受限方法需要先选年级。只提交方法 ID、适用学科及年级，不指定版本，不依赖记忆授权。接口不可用时仍可普通提问。

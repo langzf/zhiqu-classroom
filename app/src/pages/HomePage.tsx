@@ -1,14 +1,15 @@
+import { SUBJECT_LABELS, gradeLabel } from '@zhiqu/shared';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { listTextbooks } from '@/api/content';
-import { listMyTasks } from '@/api/learning';
-import type { Textbook, LearningTask } from '@zhiqu/shared';
+import { listMyTasks, type TaskOut } from '@/api/learning';
+import type { Textbook } from '@zhiqu/shared';
 import './HomePage.css';
 
 export function Component() {
   const navigate = useNavigate();
   const [textbooks, setTextbooks] = useState<Textbook[]>([]);
-  const [tasks, setTasks] = useState<LearningTask[]>([]);
+  const [tasks, setTasks] = useState<TaskOut[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -40,9 +41,9 @@ export function Component() {
         ) : (
           <div className="card-grid">
             {textbooks.map((tb) => (
-              <div key={tb.id} className="card" onClick={() => navigate(`/textbooks/${tb.id}`)}>
+              <div key={tb.id} className="card" onClick={() => navigate(`/textbook/${tb.id}`)}>
                 <div className="card-title">{tb.title}</div>
-                <div className="card-meta">{tb.subject} · {tb.grade_range}</div>
+                <div className="card-meta">{SUBJECT_LABELS[tb.subject] || tb.subject} · {gradeLabel(tb.grade_range)}</div>
               </div>
             ))}
           </div>

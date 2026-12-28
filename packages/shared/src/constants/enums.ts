@@ -33,6 +33,14 @@ export const GRADE_LABELS: Record<Grade, string> = {
   g10: '高一', g11: '高二', g12: '高三',
 };
 
+export const GRADE_OPTIONS = GRADES.map((grade, index) => ({
+  value: 'grade_' + (index + 1), label: GRADE_LABELS[grade],
+}));
+
+export function gradeLabel(value: string) {
+  return value.split('-').map(g => GRADE_OPTIONS.find(opt => opt.value === g)?.label ?? g).join('至');
+}
+
 /** 解析状态 */
 export type ParseStatus = 'pending' | 'parsing' | 'completed' | 'failed';
 export const PARSE_STATUSES: ParseStatus[] = ['pending', 'parsing', 'completed', 'failed'];

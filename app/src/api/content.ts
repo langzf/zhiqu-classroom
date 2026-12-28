@@ -8,7 +8,7 @@ export function listTextbooks(params: { page?: number; page_size?: number; subje
 }
 
 export function getTextbook(id: string) {
-  return client.get<ApiResponse<Textbook>>(`/app/content/textbooks/${id}`).then(unwrap);
+  return client.get<ApiResponse<Textbook & { chapters: Chapter[] }>>(`/app/content/textbooks/${id}`).then(unwrap);
 }
 
 /** ── 章节 ── */
@@ -23,7 +23,7 @@ export function listKnowledgePoints(chapterId: string) {
 
 /** ── 知识点资源 ── */
 // TODO: 后端尚无 /app/content/knowledge-points/{id}/resources 端点，暂返回空数组
-export function listKpResources(kpId: string) {
+export function listKpResources(_kpId: string) {
   return Promise.resolve([]);
 }
 

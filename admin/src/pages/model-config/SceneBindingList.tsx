@@ -17,6 +17,7 @@ const SCENE_KEYS = [
   { value: 'session_summary', label: '会话摘要（仅脱敏主题）' },
   { value: 'exercise_gen', label: '练习题生成' },
   { value: 'content_summary', label: '内容摘要' },
+  { value: 'knowledge_extract', label: '教材知识点提取' },
   { value: 'knowledge_explain', label: '知识点讲解' },
   { value: 'homework_review', label: '作业批改' },
   { value: 'study_plan', label: '学习计划生成' },

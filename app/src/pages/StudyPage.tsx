@@ -1,3 +1,4 @@
+import { SUBJECT_LABELS, gradeLabel } from '@zhiqu/shared';
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { listTextbooks } from '@/api/content';
@@ -93,7 +94,7 @@ function TextbookList({ onSelect }: { onSelect: (id: string) => void }) {
             <div style={{ flex: 1 }}>
               <div style={{ fontWeight: 500, marginBottom: 4 }}>{tb.title}</div>
               <div style={{ fontSize: 'var(--font-xs)', color: 'var(--color-text-tertiary)' }}>
-                {tb.subject} · {tb.grade_range}
+                {SUBJECT_LABELS[tb.subject] || tb.subject} · {gradeLabel(tb.grade_range)}
               </div>
             </div>
             <span style={{ color: 'var(--color-text-tertiary)' }}>→</span>

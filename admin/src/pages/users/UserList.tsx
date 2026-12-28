@@ -4,9 +4,9 @@ import {
 } from 'antd';
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
-import { listUsers } from '@/api/user';
+import { listUsers, updateUser } from '@/api/user';
 import type { User } from '@zhiqu/shared';
-import { ROLE_LABELS } from '@zhiqu/shared';
+import { ROLE_LABELS, GRADE_OPTIONS } from '@zhiqu/shared';
 import { formatDate } from '@zhiqu/shared';
 
 const { Title } = Typography;
@@ -22,6 +22,7 @@ export default function UserList() {
   const [users, setUsers] = useState<User[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
+  const [saving, setSaving] = useState<string>();
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<string | undefined>();
 
@@ -74,6 +75,23 @@ export default function UserList() {
           {ROLE_LABELS[v as keyof typeof ROLE_LABELS] || v}
         </Tag>
       ),
+    },
+    {
+      title: '年级',
+      key: 'grade',
+      render: (_, user) => user.role === 'student' ? (
+        <Select aria-label="学生年级" style={{ width: 126 }} value={user.grade ?? undefined}
+          placeholder="未设置" options={GRADE_OPTIONS} loading={saving === user.id} disabled={!!saving}
+          onChange={async grade => {
+            setSaving(user.id);
+            try {
+              const updated = await updateUser(user.id, { grade });
+              setUsers(rows => rows.map(row => row.id === user.id ? updated : row));
+              message.success('年级已更新');
+            } catch { message.error('年级更新失败'); }
+            finally { setSaving(undefined); }
+          }} />
+      ) : '-',
     },
     {
       title: '注册时间',

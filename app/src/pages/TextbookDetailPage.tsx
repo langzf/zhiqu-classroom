@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { getTextbook, listChapters, listKnowledgePoints } from '@/api/content';
-import type { Textbook, Chapter, KnowledgePoint } from '@zhiqu/shared';
-import { SUBJECT_LABELS } from '@zhiqu/shared';
+import { getTextbook } from '@/api/content';
+import type { Textbook, Chapter } from '@zhiqu/shared';
+import { SUBJECT_LABELS, gradeLabel } from '@zhiqu/shared';
 import './TextbookDetailPage.css';
 
 export function Component() {
@@ -10,30 +10,18 @@ export function Component() {
   const navigate = useNavigate();
   const [textbook, setTextbook] = useState<Textbook | null>(null);
   const [chapters, setChapters] = useState<Chapter[]>([]);
-  const [kps, setKps] = useState<KnowledgePoint[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!id) return;
-    Promise.all([
-      getTextbook(id),
-      listChapters(id),
-    ])
-      .then(([tb, chs]) => {
+    getTextbook(id)
+      .then(tb => {
         setTextbook(tb);
-        setChapters(chs);
+        setChapters(tb.chapters);
       })
       .catch(() => navigate('/study', { replace: true }))
       .finally(() => setLoading(false));
   }, [id, navigate]);
-
-  // load knowledge points for first chapter
-  useEffect(() => {
-    if (chapters.length === 0) return;
-    listKnowledgePoints({ chapter_id: chapters[0].id, page: 1, page_size: 50 })
-      .then((data) => setKps(data.items))
-      .catch(() => {});
-  }, [chapters]);
 
   if (loading) {
     return <div className="loading-center"><div className="spinner" /></div>;
@@ -52,7 +40,7 @@ export function Component() {
 
       <div className="tb-info">
         <span className="info-tag">{SUBJECT_LABELS[textbook.subject as keyof typeof SUBJECT_LABELS] ?? textbook.subject}</span>
-        <span className="info-tag">{textbook.grade_range}</span>
+        <span className="info-tag">{gradeLabel(textbook.grade_range)}</span>
       </div>
 
       <section className="tb-section">
@@ -65,7 +53,7 @@ export function Component() {
               <div
                 key={ch.id}
                 className="chapter-item"
-                onClick={() => navigate(`/chapters/${ch.id}`)}
+                onClick={() => navigate(`/chapter/${ch.id}`)}
               >
                 <span className="chapter-title">{ch.title}</span>
                 <span className="chapter-arrow">›</span>
@@ -75,19 +63,6 @@ export function Component() {
         )}
       </section>
 
-      {kps.length > 0 && (
-        <section className="tb-section">
-          <h2>💡 知识点</h2>
-          <div className="kp-list">
-            {kps.map((kp) => (
-              <div key={kp.id} className="kp-item">
-                <span className="kp-name">{kp.title}</span>
-                <span className="kp-difficulty">难度 {kp.difficulty ?? '-'}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
     </div>
   );
 }

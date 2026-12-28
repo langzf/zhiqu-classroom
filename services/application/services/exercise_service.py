@@ -18,7 +18,6 @@ from infrastructure.persistence.models import (
     KnowledgePoint,
     PromptTemplate,
 )
-from infrastructure.persistence.models.base import generate_uuid7
 from shared.exceptions import NotFoundError, BusinessError
 
 logger = structlog.get_logger()
@@ -47,9 +46,9 @@ class ExerciseService:
         4. 保存到 generated_resources
         5. 返回结果
         """
-        from infrastructure.external.llm_client import get_llm_client
-
-        llm = get_llm_client()
+        from application.services.model_config_service import ModelConfigService
+        from config import get_settings
+        from infrastructure.external.llm_client import LLMClient, get_llm_client
 
         # 1. 加载知识点
         kps = []
@@ -70,6 +69,11 @@ class ExerciseService:
             template_code=template_code,
         )
 
+        try:
+            config = await ModelConfigService(self.db, get_settings()).resolve_model("exercise_gen")
+        except NotFoundError:
+            config = None
+        llm = LLMClient.from_config(config) if config else get_llm_client()
         # 3. 调用 LLM
         try:
             result = await llm.chat(
@@ -88,13 +92,16 @@ class ExerciseService:
             logger.error("exercise_generation_failed", exception_type=type(e).__name__)
             raise BusinessError("习题生成失败，请检查模型配置或手动录入", status_code=502) from None
 
+        finally:
+            if config:
+                await llm.close()
+
         # 4. 保存到 generated_resources
         saved = []
         for ex in exercises:
             if not isinstance(ex, dict) or not isinstance(ex.get("question"), str) or not ex["question"].strip():
                 continue
             resource = GeneratedResource(
-                id=str(generate_uuid7()),
                 knowledge_point_id=kps[0].id,
                 resource_type="exercise",
                 title=ex["question"][:200],
@@ -143,7 +150,7 @@ class ExerciseService:
 
         # 默认 prompt
         kp_desc = "\n".join(
-            f"- {kp.title}（难度 {kp.difficulty}/5）" for kp in kps
+            f"- {kp.title}（难度 {kp.difficulty}/5）：{(kp.description or '')[:500]}" for kp in kps
         )
         difficulty_map = {1: "简单", 2: "较简单", 3: "中等", 4: "较难", 5: "困难"}
         diff_label = difficulty_map.get(difficulty, "中等")

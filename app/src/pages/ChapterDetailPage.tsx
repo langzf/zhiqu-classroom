@@ -14,8 +14,8 @@ export function Component() {
 
   useEffect(() => {
     if (!id) return;
-    listKnowledgePoints({ chapter_id: id, page: 1, page_size: 50 })
-      .then((data) => setKps(data.items))
+    listKnowledgePoints(id)
+      .then(setKps)
       .catch(() => navigate(-1))
       .finally(() => setLoading(false));
   }, [id, navigate]);
@@ -62,6 +62,7 @@ export function Component() {
               </div>
               {expandedKp === kp.id && (
                 <div className="kp-body">
+                  {kp.description && <p>{kp.description}</p>}
                   {!resources[kp.id] ? (
                     <div className="loading-hint">加载中...</div>
                   ) : resources[kp.id].length === 0 ? (

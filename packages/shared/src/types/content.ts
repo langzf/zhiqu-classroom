@@ -9,6 +9,9 @@ export interface Textbook {
   source_file_url: string;
   cover_url: string | null;
   parse_status: ParseStatus;
+  parse_error?: string | null;
+  chapter_count?: number | null;
+  page_count?: number | null;
   created_at: string;
 }
 

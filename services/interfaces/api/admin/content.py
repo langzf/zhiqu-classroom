@@ -2,30 +2,63 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from uuid import UUID
 from typing import Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, File, Form, Query, UploadFile
+
+from application.services import textbook_import
+from shared.tutor_context import Subject
 
 from shared.response import ok, paged
 from interfaces.schemas.content import (
-    TextbookCreate, TextbookUpdate, TextbookOut, TextbookDetail,
+    TextbookCreate, TextbookUpdate, TextbookOut, TextbookDetail, AdminTextbookOut,
     ChapterTree,
     KnowledgePointCreate, KnowledgePointOut,
     GeneratedResourceOut, GenerateResourceRequest,
     ExerciseGenerateRequest, ExerciseCreate, ExerciseOut,
     PromptTemplateCreate, PromptTemplateUpdate, PromptTemplateOut,
 )
-from interfaces.api.deps import AdminUser, ContentSvc, ExerciseSvc, PromptSvc
+from interfaces.api.deps import AdminUser, ContentSvc, ExerciseSvc, PromptSvc, DbSession
 
-router = APIRouter(prefix="/api/v1/admin/content", tags=["admin-content"])
+
+@asynccontextmanager
+async def import_lifespan(app):
+    worker = asyncio.create_task(textbook_import.run_worker())
+    try:
+        yield
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+router = APIRouter(prefix="/api/v1/admin/content", tags=["admin-content"], lifespan=import_lifespan)
+
+
+def book_info(book):
+    meta = book.metadata_ or {}
+    return AdminTextbookOut.model_validate(book).model_dump() | {
+        key: meta.get(key) for key in ("parse_error", "chapter_count", "page_count")
+    }
+
+
+@router.post("/textbooks/upload", summary="上传教材并排队解析")
+async def upload_textbook(
+    db: DbSession, _admin: AdminUser, file: UploadFile = File(...),
+    title: str = Form(..., min_length=1, max_length=200),
+    subject: Subject = Form(...),
+    grade_range: str = Form(..., pattern=r"^grade_([1-9]|1[0-2])$"),
+):
+    return ok(book_info(await textbook_import.upload(db, file, title, subject, grade_range)))
 
 
 # ── 教材 CRUD ─────────────────────────────────────────
 
 @router.post("/textbooks", summary="创建教材")
 async def create_textbook(body: TextbookCreate, svc: ContentSvc, _admin: AdminUser):
-    tb = await svc.create_textbook(body)
+    tb = await svc.create_textbook(body.model_dump())
     return ok(TextbookOut.model_validate(tb).model_dump())
 
 
@@ -42,14 +75,14 @@ async def list_textbooks(
         subject=subject, grade_range=grade_range,
         page=page, page_size=page_size,
     )
-    data = [TextbookOut.model_validate(t).model_dump() for t in items]
+    data = [book_info(t) for t in items]
     return paged(data, total=total, page=page, page_size=page_size)
 
 
 @router.get("/textbooks/{textbook_id}", summary="教材详情（含章节树）")
 async def get_textbook(textbook_id: UUID, svc: ContentSvc, _admin: AdminUser):
     detail = await svc.get_textbook_detail(textbook_id)
-    return ok(TextbookDetail.model_validate(detail).model_dump())
+    return ok(TextbookDetail.model_validate(detail).model_dump() | detail["import_info"])
 
 
 @router.patch("/textbooks/{textbook_id}", summary="更新教材")
@@ -67,9 +100,8 @@ async def delete_textbook(textbook_id: UUID, svc: ContentSvc, _admin: AdminUser)
 
 
 @router.post("/textbooks/{textbook_id}/parse", summary="触发教材解析")
-async def parse_textbook(textbook_id: UUID, svc: ContentSvc, _admin: AdminUser):
-    result = await svc.parse_textbook(textbook_id)
-    return ok(result)
+async def parse_textbook(textbook_id: UUID, db: DbSession, _admin: AdminUser):
+    return ok(book_info(await textbook_import.retry(db, textbook_id)))
 
 
 # ── 章节 ──────────────────────────────────────────────
@@ -83,11 +115,16 @@ async def get_chapter_tree(textbook_id: UUID, svc: ContentSvc, _admin: AdminUser
 
 # ── 知识点 ────────────────────────────────────────────
 
+@router.post("/chapters/{chapter_id}/suggestions", summary="预览知识点候选，不自动入库")
+async def suggest_points(chapter_id: UUID, svc: ContentSvc, _admin: AdminUser):
+    return ok(await svc.suggest_points(chapter_id))
+
+
 @router.post("/knowledge-points", summary="创建知识点")
 async def create_knowledge_point(
     body: KnowledgePointCreate, svc: ContentSvc, _admin: AdminUser,
 ):
-    kp = await svc.create_knowledge_point(body)
+    kp = await svc.create_knowledge_point(body.model_dump())
     return ok(KnowledgePointOut.model_validate(kp).model_dump())
 
 
@@ -95,7 +132,7 @@ async def create_knowledge_point(
 async def list_knowledge_points(
     chapter_id: UUID, svc: ContentSvc, _admin: AdminUser,
 ):
-    items = await svc.list_knowledge_points(chapter_id)
+    items, _ = await svc.list_knowledge_points(chapter_id)
     data = [KnowledgePointOut.model_validate(kp).model_dump() for kp in items]
     return ok(data)
 

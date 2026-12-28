@@ -27,7 +27,7 @@ async def list_textbooks(
     page_size: int = Query(20, ge=1, le=100),
 ):
     items, total = await svc.list_textbooks(
-        subject=subject, grade_range=grade_range,
+        subject=subject, grade_range=grade_range, parse_status="completed",
         page=page, page_size=page_size,
     )
     data = [TextbookOut.model_validate(t).model_dump() for t in items]
@@ -36,13 +36,13 @@ async def list_textbooks(
 
 @router.get("/textbooks/{textbook_id}", summary="教材详情")
 async def get_textbook(textbook_id: UUID, _user: CurrentUser, svc: ContentSvc):
-    detail = await svc.get_textbook_detail(textbook_id)
+    detail = await svc.get_textbook_detail(textbook_id, completed_only=True)
     return ok(TextbookDetail.model_validate(detail).model_dump())
 
 
 @router.get("/textbooks/{textbook_id}/chapters", summary="章节树")
 async def get_chapter_tree(textbook_id: UUID, _user: CurrentUser, svc: ContentSvc):
-    tree = await svc.get_chapter_tree(textbook_id)
+    tree = await svc.get_chapter_tree(textbook_id, completed_only=True)
     data = [ChapterTree.model_validate(c).model_dump() for c in tree]
     return ok(data)
 

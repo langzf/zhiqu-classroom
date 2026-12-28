@@ -394,7 +394,7 @@ class ModelConfigService:
         result = (await self.db.execute(q)).one_or_none()
 
         # 回退到 __default__
-        if result is None and scene_key in {"session_summary", "memory_extract"}:
+        if result is None and scene_key in {"session_summary", "memory_extract", "knowledge_extract"}:
             raise NotFoundError(f"场景 '{scene_key}' 需要单独绑定已启用的模型")
         if result is None and scene_key != "__default__":
             log.info("resolve.fallback", scene_key=scene_key, fallback="__default__")

@@ -21,7 +21,7 @@ from config import get_settings
 from shared.base_model import generate_uuid7
 from shared.exceptions import NotFoundError, ValidationError
 
-from infrastructure.persistence.models.user import GuardianBinding, User, UserOAuthBinding
+from infrastructure.persistence.models.user import GuardianBinding, StudentProfile, User, UserOAuthBinding
 
 logger = structlog.get_logger(__name__)
 
@@ -234,6 +234,13 @@ class UserService:
         else:
             updates = kwargs
         
+        grade = updates.pop("grade", None)
+        if grade is not None:
+            if user.role != "student" or updates.get("role", "student") != "student":
+                raise ValidationError("仅学生账号可设置年级")
+            if user.student_profile is None:
+                user.student_profile = StudentProfile(user_id=user.id)
+            user.student_profile.grade = grade
         for k, v in updates.items():
             if v is not None and hasattr(user, k):
                 setattr(user, k, v)

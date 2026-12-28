@@ -1,10 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Descriptions, Button, Spin, Tree, Typography, Tag, Card, Space, Empty, Collapse, message } from 'antd';
-import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons';
-import { getTextbook, getChapters, listKnowledgePoints, triggerParse } from '@/api/content';
+import { Descriptions, Button, Spin, Tree, Typography, Tag, Card, Space, Empty, Collapse, message, Modal, Form, Input, InputNumber, Popconfirm } from 'antd';
+import { ArrowLeftOutlined, ReloadOutlined, PlusOutlined, ExperimentOutlined } from '@ant-design/icons';
+import { getTextbook, listKnowledgePoints, triggerParse, suggestPoints, createKnowledgePoint, contentError, type PointDraft } from '@/api/content';
 import type { Textbook, Chapter, KnowledgePoint } from '@zhiqu/shared';
-import { SUBJECT_LABELS, PARSE_STATUS_LABELS, formatDate } from '@zhiqu/shared';
+import { SUBJECT_LABELS, PARSE_STATUS_LABELS, formatDate, gradeLabel } from '@zhiqu/shared';
 import type { Subject, ParseStatus } from '@zhiqu/shared';
 import type { DataNode } from 'antd/es/tree';
 
@@ -45,13 +45,19 @@ export default function TextbookDetail() {
   const [knowledgePoints, setKnowledgePoints] = useState<KnowledgePoint[]>([]);
   const [kpLoading, setKpLoading] = useState(false);
 
-  const fetchDetail = useCallback(async () => {
+  const [drafts, setDrafts] = useState<PointDraft[]>([]);
+  const [extracting, setExtracting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<number>();
+  const [form] = Form.useForm<PointDraft>();
+
+  const fetchDetail = useCallback(async (quiet = false) => {
     if (!id) return;
-    setLoading(true);
+    if (!quiet) setLoading(true);
     try {
-      const [tb, chs] = await Promise.all([getTextbook(id), getChapters(id)]);
+      const tb = await getTextbook(id);
       setTextbook(tb);
-      setChapters(chs.items);
+      setChapters(tb.chapters);
     } catch {
       message.error('加载教材详情失败');
     } finally {
@@ -63,18 +69,56 @@ export default function TextbookDetail() {
     fetchDetail();
   }, [fetchDetail]);
 
-  const handleSelectChapter = async (chapterId: string) => {
-    setSelectedChapter(chapterId);
+  useEffect(() => {
+    if (!textbook || !['pending', 'parsing'].includes(textbook.parse_status)) return;
+    const timer = setTimeout(() => void fetchDetail(true), 2500);
+    return () => clearTimeout(timer);
+  }, [textbook, fetchDetail]);
+
+  useEffect(() => {
+    if (!selectedChapter) return;
+    let live = true;
+    setKnowledgePoints([]);
     setKpLoading(true);
+    listKnowledgePoints(selectedChapter)
+      .then(rows => { if (live) setKnowledgePoints(rows); })
+      .catch(() => { if (live) message.error('加载知识点失败'); })
+      .finally(() => { if (live) setKpLoading(false); });
+    return () => { live = false; };
+  }, [selectedChapter]);
+
+  async function extract() {
+    if (!selectedChapter) return;
+    setExtracting(true);
     try {
-      const res = await listKnowledgePoints({ chapter_id: chapterId, page: 1, page_size: 200 });
-      setKnowledgePoints(res.items);
-    } catch {
-      message.error('加载知识点失败');
+      setDrafts(await suggestPoints(selectedChapter));
+    } catch (error) {
+      message.error(contentError(error, '提取失败，请稍后重试'));
     } finally {
-      setKpLoading(false);
+      setExtracting(false);
     }
-  };
+  }
+
+  function edit(index: number) {
+    setEditing(index);
+    form.setFieldsValue(drafts[index] ?? { title: '', description: '', difficulty: 3 });
+  }
+
+  async function save(values: PointDraft) {
+    if (!selectedChapter || saving) return;
+    setSaving(true);
+    try {
+      const point = await createKnowledgePoint(selectedChapter, values);
+      setKnowledgePoints(rows => [...rows, point]);
+      setDrafts(rows => rows.filter((_, index) => index !== editing));
+      setEditing(undefined);
+      message.success('知识点已确认，可用于练习');
+    } catch (error) {
+      message.error(contentError(error, '保存失败'));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   const handleParse = async () => {
     if (!id) return;
@@ -99,9 +143,9 @@ export default function TextbookDetail() {
         <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/textbooks')}>
           返回
         </Button>
-        <Button icon={<ReloadOutlined />} onClick={fetchDetail}>刷新</Button>
-        {textbook.parse_status === 'pending' && (
-          <Button type="primary" onClick={handleParse}>触发解析</Button>
+        <Button icon={<ReloadOutlined />} onClick={() => fetchDetail()}>刷新</Button>
+        {['pending', 'failed'].includes(textbook.parse_status) && (
+          <Button type="primary" onClick={handleParse}>重新解析</Button>
         )}
       </Space>
 
@@ -109,11 +153,14 @@ export default function TextbookDetail() {
         <Descriptions.Item label="科目">
           {SUBJECT_LABELS[textbook.subject as Subject] || textbook.subject}
         </Descriptions.Item>
-        <Descriptions.Item label="年级范围">{textbook.grade_range || '-'}</Descriptions.Item>
+        <Descriptions.Item label="年级范围">{gradeLabel(textbook.grade_range)}</Descriptions.Item>
         <Descriptions.Item label="解析状态">
           <Tag color={parseStatusColor[textbook.parse_status]}>
             {PARSE_STATUS_LABELS[textbook.parse_status as ParseStatus] || textbook.parse_status}
           </Tag>
+          {textbook.parse_error && <Text type="danger">{textbook.parse_error}</Text>}
+          {textbook.page_count && <Text>{textbook.page_count} 页 · </Text>}
+          {textbook.chapter_count != null && <Text>{textbook.chapter_count} 章</Text>}
         </Descriptions.Item>
         <Descriptions.Item label="创建时间">{formatDate(textbook.created_at)}</Descriptions.Item>
       </Descriptions>
@@ -124,9 +171,13 @@ export default function TextbookDetail() {
           {treeData.length > 0 ? (
             <Tree
               treeData={treeData}
+              disabled={extracting}
               defaultExpandAll
               onSelect={(keys) => {
-                if (keys.length > 0) handleSelectChapter(keys[0] as string);
+                if (keys.length > 0 && keys[0] !== selectedChapter) {
+                  setSelectedChapter(keys[0] as string);
+                  setDrafts([]);
+                }
               }}
               selectedKeys={selectedChapter ? [selectedChapter] : []}
             />
@@ -140,6 +191,33 @@ export default function TextbookDetail() {
           title={selectedChapterObj ? `${selectedChapterObj.title} - 知识点` : '知识点'}
           style={{ flex: 1 }}
         >
+          {selectedChapter && !kpLoading && (
+            <Space wrap style={{ marginBottom: 16 }}>
+              <Button icon={<PlusOutlined />} onClick={() => edit(-1)}>添加知识点</Button>
+              <Popconfirm title="将本章文字发送给已绑定的提取模型？" onConfirm={extract}>
+                <Button icon={<ExperimentOutlined />} loading={extracting}>提取候选</Button>
+              </Popconfirm>
+            </Space>
+          )}
+          {drafts.map((draft, index) => (
+            <div key={index} style={{ marginBottom: 8 }}>
+              <Tag>待确认</Tag>{draft.title}
+              <Button type="link" onClick={() => edit(index)}>审核</Button>
+              <Button type="text" onClick={() => setDrafts(rows => rows.filter((_, i) => i !== index))}>忽略</Button>
+            </div>
+          ))}
+          <Modal forceRender title="确认知识点" open={editing !== undefined} okText="确认保存"
+            confirmLoading={saving} onOk={() => form.submit()} onCancel={() => !saving && setEditing(undefined)}>
+            <Form form={form} layout="vertical" onFinish={save}>
+              <Form.Item name="title" label="知识点名称" rules={[{ required: true, whitespace: true }]}>
+                <Input maxLength={200} />
+              </Form.Item>
+              <Form.Item name="description" label="说明"><Input.TextArea rows={4} /></Form.Item>
+              <Form.Item name="difficulty" label="难度" rules={[{ required: true }]}>
+                <InputNumber min={1} max={5} precision={0} />
+              </Form.Item>
+            </Form>
+          </Modal>
           {kpLoading ? (
             <Spin />
           ) : knowledgePoints.length > 0 ? (

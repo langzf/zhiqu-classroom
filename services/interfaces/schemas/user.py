@@ -34,6 +34,7 @@ class AdminUserUpdate(OrmBase):
     nickname: Optional[str] = None
     role: Optional[str] = None
     is_active: Optional[bool] = None
+    grade: Optional[str] = Field(None, pattern=r"^grade_([1-9]|1[0-2])$")
 
 
 class UserOut(OrmBase):
