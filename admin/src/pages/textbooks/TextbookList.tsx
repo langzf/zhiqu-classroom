@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Table, Button, Space, Typography, Tag, Upload, Modal, Form, Input, Select, Progress, Popconfirm, message } from 'antd';
-import { DeleteOutlined, UploadOutlined, ReloadOutlined, PauseOutlined } from '@ant-design/icons';
+import { ExperimentOutlined, DeleteOutlined, UploadOutlined, ReloadOutlined, PauseOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
-import { listTextbooks, deleteTextbook, contentError, uploadTextbook, triggerParse, type Transfer } from '@/api/content';
-import type { Textbook } from '@zhiqu/shared';
+import { ChapterSelection } from './KnowledgeBatch';
+import { getTextbook, getReview, startReview, listTextbooks, deleteTextbook, contentError, uploadTextbook, triggerParse, type Transfer } from '@/api/content';
+import type { Textbook, Chapter } from '@zhiqu/shared';
 import { SUBJECT_LABELS, PARSE_STATUS_LABELS, GRADE_OPTIONS, gradeLabel } from '@zhiqu/shared';
 import type { Subject, ParseStatus } from '@zhiqu/shared';
 import { formatDate } from '@zhiqu/shared';
@@ -34,6 +35,45 @@ export default function TextbookList() {
   const [file, setFile] = useState<File>();
   const [uploadOpen, setUploadOpen] = useState(false);
   const [form] = Form.useForm();
+  const [opening, setOpening] = useState<string>();
+  const [batch, setBatch] = useState<{ id: string; title: string; chapters: Chapter[] }>();
+  const [starting, setStarting] = useState(false);
+
+  async function chooseChapters(book: Textbook) {
+    if (opening) return;
+    setOpening(book.id);
+    try {
+      const [detail, review] = await Promise.all([getTextbook(book.id), getReview(book.id)]);
+      const chapters = detail.chapters.filter(c => review.entries[c.id]?.state === 'idle');
+      if (['queued', 'running', 'paused'].includes(review.state) || !chapters.length) {
+        if (!chapters.length && !['queued', 'running', 'paused'].includes(review.state)) {
+          message.info('没有未处理的章节，已打开审核结果');
+        }
+        navigate('/textbooks/' + book.id);
+        return;
+      }
+      setBatch({ id: book.id, title: book.title, chapters });
+    } catch (error) {
+      message.error(contentError(error, '无法读取章节和审核进度，请重试'));
+    } finally {
+      setOpening(undefined);
+    }
+  }
+
+  async function submitBatch(keys: string[]) {
+    if (!batch || starting || !keys.length) return;
+    setStarting(true);
+    try {
+      const next = await startReview(batch.id, keys, false);
+      if (['queued', 'running'].includes(next.state)) message.success('后台任务执行中');
+      setBatch(undefined);
+      navigate('/textbooks/' + batch.id);
+    } catch (error) {
+      message.error(contentError(error, '未收到任务确认，请在详情中查看进度'));
+    } finally {
+      setStarting(false);
+    }
+  }
 
   const fetchData = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -136,11 +176,18 @@ export default function TextbookList() {
     {
       title: '操作',
       key: 'actions',
+      width: 278,
       render: (_: unknown, record: Textbook) => (
         <Space>
           <Button type="link" onClick={() => navigate(`/textbooks/${record.id}`)}>
             详情
           </Button>
+          {record.parse_status === 'completed' && (
+            <Button type="link" icon={<ExperimentOutlined />} loading={opening === record.id}
+              disabled={!!opening && opening !== record.id} onClick={() => chooseChapters(record)}>
+              批量提取并审核
+            </Button>
+          )}
           {record.parse_status === 'failed' && (
             <Button type="link" onClick={() => handleParse(record.id)}>
               重试
@@ -178,6 +225,7 @@ export default function TextbookList() {
         rowKey="id"
         loading={loading}
         dataSource={textbooks}
+        scroll={{ x: 960 }}
         columns={columns}
         pagination={{
           current: page,
@@ -186,6 +234,9 @@ export default function TextbookList() {
           onChange: setPage,
         }}
       />
+
+      {batch && <ChapterSelection eligible={batch.chapters} title={batch.title} sending={starting}
+        onClose={() => setBatch(undefined)} onStart={submitBatch} />}
 
       <Modal
         title="上传教材"

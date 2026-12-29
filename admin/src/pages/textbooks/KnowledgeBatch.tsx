@@ -19,7 +19,7 @@ interface Props {
 }
 
 export default function KnowledgeBatch({ id, chapters, review, setReview, unsaved, revision }: Props) {
-  const [selection, setSelection] = useState<string[] | null>(null);
+  const [choosing, setChoosing] = useState(false);
   const [sending, setSending] = useState(false);
   const [failed, setFailed] = useState(false);
   const busy = review?.state === 'queued' || review?.state === 'running';
@@ -60,7 +60,7 @@ export default function KnowledgeBatch({ id, chapters, review, setReview, unsave
     try {
       const next = await startReview(id, keys, retryOnly);
       setReview(next);
-      setSelection(null);
+      setChoosing(false);
       message.info(['queued', 'running'].includes(next.state) ? '后台任务执行中' : '没有需要新增的知识点');
     } catch (error) {
       message.error(contentError(error, '无法启动任务，请刷新后查看进度'));
@@ -77,25 +77,43 @@ export default function KnowledgeBatch({ id, chapters, review, setReview, unsave
       {!!manual && <Typography.Text type="warning">需人工处理 {manual} 章</Typography.Text>}
       {!!errors && <Typography.Text type="danger">失败 {errors} 章</Typography.Text>}
       {!busy && !paused && !!eligible.length && <Button type="primary" icon={<ExperimentOutlined />}
-        disabled={sending} onClick={() => setSelection(eligible.map(c => c.id))}>批量提取并审核</Button>}
+        disabled={sending} onClick={() => setChoosing(true)}>批量提取并审核</Button>}
       {!busy && !!retry.length && <Button icon={<ReloadOutlined />} loading={sending}
         onClick={() => run(retry.map(c => c.id), true)}>重试未完成章节</Button>}
     </Space>
     {busy && <Progress percent={Math.floor(done * 100 / Math.max(1, total))} status="active" />}
     {paused && <Alert type="warning" message="连续三章失败，已暂停。请检查提取模型配置后重试。" />}
-    <Modal title="批量提取并审核" open={selection !== null} confirmLoading={sending}
-      onCancel={() => !sending && setSelection(null)} onOk={() => run(selection ?? [], false)}
-      okText={`开始处理 ${selection?.length ?? 0} 章`} okButtonProps={{ disabled: !selection?.length }}>
+    {choosing && <ChapterSelection eligible={eligible} unsaved={!!unsaved}
+      sending={sending} onClose={() => setChoosing(false)} onStart={keys => run(keys, false)} />}
+  </div>;
+}
+
+interface SelectionProps {
+  eligible: Chapter[];
+  unsaved?: boolean;
+  title?: string;
+  sending: boolean;
+  onClose: () => void;
+  onStart: (keys: string[]) => void;
+}
+
+export function ChapterSelection({ eligible, unsaved, title, sending, onClose, onStart }: SelectionProps) {
+  const [selected, setSelected] = useState(() => eligible.map(c => c.id));
+  const selection = eligible.filter(c => selected.includes(c.id)).map(c => c.id);
+  return (
+    <Modal title={title ? '批量提取并审核 · ' + title : '批量提取并审核'} open confirmLoading={sending}
+      onCancel={() => !sending && onClose()} onOk={() => onStart(selection)}
+      okText={`开始处理 ${selection.length} 章`} okButtonProps={{ disabled: !selection.length }}>
       <p>所选章节正文将发送给已绑定的提取模型，逐章提取和复核。通过后直接入库，学生可见。</p>
-      <p>已排除有知识点的章节{unsaved ? '和当前有未保存候选的章节' : ''}。预计最多调用模型 {(selection?.length ?? 0) * 2} 次，不含重试。</p>
-      <Checkbox checked={selection?.length === eligible.length} indeterminate={!!selection?.length && selection.length < eligible.length}
-        onChange={e => setSelection(e.target.checked ? eligible.map(c => c.id) : [])}>全选可处理章节（{eligible.length}）</Checkbox>
+      <p>已排除有知识点的章节{unsaved ? '和当前有未保存候选的章节' : ''}。预计最多调用模型 {(selection.length) * 2} 次，不含重试。</p>
+      <Checkbox checked={selection.length === eligible.length} indeterminate={!!selection.length && selection.length < eligible.length}
+        onChange={e => setSelected(e.target.checked ? eligible.map(c => c.id) : [])}>全选可处理章节（{eligible.length}）</Checkbox>
       <div style={{ maxHeight: 320, overflowY: 'auto', marginTop: 12, display: 'grid', gap: 8 }}>
-        {eligible.map(c => <Checkbox key={c.id} checked={selection?.includes(c.id)}
-          onChange={e => setSelection(e.target.checked ? [...(selection ?? []), c.id] : selection?.filter(k => k !== c.id) ?? [])}>
+        {eligible.map(c => <Checkbox key={c.id} checked={selection.includes(c.id)}
+          onChange={e => setSelected(e.target.checked ? [...selection, c.id] : selection.filter(k => k !== c.id))}>
           {c.title}
         </Checkbox>)}
       </div>
     </Modal>
-  </div>;
+  );
 }
