@@ -7,9 +7,9 @@ from contextlib import asynccontextmanager
 from uuid import UUID
 from typing import Literal, Optional
 
-from fastapi import APIRouter, File, Form, Query, UploadFile
+from fastapi import APIRouter, Body, File, Form, Query, UploadFile
 
-from application.services import textbook_import
+from application.services import textbook_import, knowledge_review
 from shared.tutor_context import Subject
 
 from shared.response import ok, paged
@@ -17,7 +17,7 @@ from shared.exceptions import ValidationError
 from interfaces.schemas.content import (
     TextbookCreate, TextbookUpdate, TextbookOut, TextbookDetail, AdminTextbookOut,
     ChapterTree,
-    KnowledgePointCreate, KnowledgePointOut,
+    KnowledgePointCreate, KnowledgePointOut, PointDraft,
     GeneratedResourceOut, GenerateResourceRequest,
     ExerciseGenerateRequest, ExerciseCreate, ExerciseOut,
     PromptTemplateCreate, PromptTemplateUpdate, PromptTemplateOut,
@@ -27,12 +27,13 @@ from interfaces.api.deps import AdminUser, ContentSvc, ExerciseSvc, PromptSvc, D
 
 @asynccontextmanager
 async def import_lifespan(app):
-    worker = asyncio.create_task(textbook_import.run_worker())
+    workers = [asyncio.create_task(service.run_worker()) for service in (textbook_import, knowledge_review)]
     try:
         yield
     finally:
-        worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
 
 
 router = APIRouter(prefix="/api/v1/admin/content", tags=["admin-content"], lifespan=import_lifespan)
@@ -133,6 +134,24 @@ async def get_chapter_tree(textbook_id: UUID, svc: ContentSvc, _admin: AdminUser
 
 
 # ── 知识点 ────────────────────────────────────────────
+
+@router.post("/textbooks/{textbook_id}/knowledge-review", summary="整书提取并自动复核")
+async def start_review(textbook_id: UUID, db: DbSession, _admin: AdminUser,
+                       chapter_ids: list[UUID] = Body(..., min_length=1, max_length=1500), retry: bool = False):
+    job = await knowledge_review.start(db, textbook_id, chapter_ids, retry)
+    return ok({"state": job["state"], "entries": job["entries"]})
+
+
+@router.get("/textbooks/{textbook_id}/knowledge-review", summary="整书知识点处理进度")
+async def review_status(textbook_id: UUID, svc: ContentSvc, _admin: AdminUser):
+    return ok(await knowledge_review.overview(svc.db, await svc.get_textbook(textbook_id)))
+
+
+@router.patch("/knowledge-points/{point_id}", summary="订正已入库的知识点")
+async def correct_point(point_id: UUID, body: PointDraft, svc: ContentSvc, _admin: AdminUser):
+    point = await svc.correct_point(point_id, body)
+    return ok(KnowledgePointOut.model_validate(point).model_dump())
+
 
 @router.post("/chapters/{chapter_id}/suggestions", summary="预览知识点候选，不自动入库")
 async def suggest_points(chapter_id: UUID, svc: ContentSvc, _admin: AdminUser):

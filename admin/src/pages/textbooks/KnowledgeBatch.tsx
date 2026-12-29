@@ -1,0 +1,101 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, Button, Checkbox, Modal, Progress, Space, Typography, message } from 'antd';
+import { ExperimentOutlined, ReloadOutlined } from '@ant-design/icons';
+import type { Chapter } from '@zhiqu/shared';
+import { contentError, getReview, startReview, type KnowledgeReview } from '@/api/content';
+
+export const chapterLabels = {
+  idle: '', pending: '排队中', running: '审核中', approved: '已入库',
+  manual: '需人工处理', existing: '已有知识点', failed: '失败',
+};
+
+interface Props {
+  id: string;
+  chapters: Chapter[];
+  review: KnowledgeReview | null;
+  setReview: (value: KnowledgeReview) => void;
+  unsaved: string | null;
+  revision: number;
+}
+
+export default function KnowledgeBatch({ id, chapters, review, setReview, unsaved, revision }: Props) {
+  const [selection, setSelection] = useState<string[] | null>(null);
+  const [sending, setSending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const busy = review?.state === 'queued' || review?.state === 'running';
+  const load = useCallback(async () => {
+    try {
+      setReview(await getReview(id));
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    }
+  }, [id, setReview]);
+
+  useEffect(() => { void load(); }, [load, revision]);
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setTimeout(() => void load(), failed ? 8000 : 3000);
+    return () => clearTimeout(timer);
+  }, [busy, review, load, failed]);
+
+  if (failed) return <Alert type="warning" message="未能刷新任务进度"
+    action={<Button onClick={load}>重试</Button>} />;
+  if (!review) return <Progress percent={0} showInfo={false} />;
+
+  const entries = Object.values(review.entries);
+  const eligible = chapters.filter(c => review.entries[c.id]?.state === 'idle' && c.id !== unsaved);
+  const retry = chapters.filter(c => ['failed', 'pending'].includes(review.entries[c.id]?.state) && c.id !== unsaved);
+  const total = entries.filter(e => !['idle', 'existing'].includes(e.state)).length;
+  const done = entries.filter(e => ['approved', 'manual', 'failed'].includes(e.state)).length;
+  const count = entries.reduce((n, e) => n + (e.count ?? 0), 0);
+  const manual = entries.filter(e => e.state === 'manual').length;
+  const errors = entries.filter(e => e.state === 'failed').length;
+  const existing = entries.filter(e => e.state === 'existing').length;
+  const paused = review.state === 'paused';
+
+  async function run(keys: string[], retryOnly: boolean) {
+    if (sending || !keys.length) return;
+    setSending(true);
+    try {
+      const next = await startReview(id, keys, retryOnly);
+      setReview(next);
+      setSelection(null);
+      message.info(['queued', 'running'].includes(next.state) ? '后台任务执行中' : '没有需要新增的知识点');
+    } catch (error) {
+      message.error(contentError(error, '无法启动任务，请刷新后查看进度'));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return <div style={{ marginTop: 20 }}>
+    <Space wrap>
+      <Typography.Text strong>知识点提取与审核</Typography.Text>
+      {total > 0 && <Typography.Text>{done} / {total} 章 · 自动入库 {count} 条</Typography.Text>}
+      {!!existing && <Typography.Text type="secondary">已有知识点 {existing} 章</Typography.Text>}
+      {!!manual && <Typography.Text type="warning">需人工处理 {manual} 章</Typography.Text>}
+      {!!errors && <Typography.Text type="danger">失败 {errors} 章</Typography.Text>}
+      {!busy && !paused && !!eligible.length && <Button type="primary" icon={<ExperimentOutlined />}
+        disabled={sending} onClick={() => setSelection(eligible.map(c => c.id))}>批量提取并审核</Button>}
+      {!busy && !!retry.length && <Button icon={<ReloadOutlined />} loading={sending}
+        onClick={() => run(retry.map(c => c.id), true)}>重试未完成章节</Button>}
+    </Space>
+    {busy && <Progress percent={Math.floor(done * 100 / Math.max(1, total))} status="active" />}
+    {paused && <Alert type="warning" message="连续三章失败，已暂停。请检查提取模型配置后重试。" />}
+    <Modal title="批量提取并审核" open={selection !== null} confirmLoading={sending}
+      onCancel={() => !sending && setSelection(null)} onOk={() => run(selection ?? [], false)}
+      okText={`开始处理 ${selection?.length ?? 0} 章`} okButtonProps={{ disabled: !selection?.length }}>
+      <p>所选章节正文将发送给已绑定的提取模型，逐章提取和复核。通过后直接入库，学生可见。</p>
+      <p>已排除有知识点的章节{unsaved ? '和当前有未保存候选的章节' : ''}。预计最多调用模型 {(selection?.length ?? 0) * 2} 次，不含重试。</p>
+      <Checkbox checked={selection?.length === eligible.length} indeterminate={!!selection?.length && selection.length < eligible.length}
+        onChange={e => setSelection(e.target.checked ? eligible.map(c => c.id) : [])}>全选可处理章节（{eligible.length}）</Checkbox>
+      <div style={{ maxHeight: 320, overflowY: 'auto', marginTop: 12, display: 'grid', gap: 8 }}>
+        {eligible.map(c => <Checkbox key={c.id} checked={selection?.includes(c.id)}
+          onChange={e => setSelection(e.target.checked ? [...(selection ?? []), c.id] : selection?.filter(k => k !== c.id) ?? [])}>
+          {c.title}
+        </Checkbox>)}
+      </div>
+    </Modal>
+  </div>;
+}

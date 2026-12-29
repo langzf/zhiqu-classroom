@@ -19,6 +19,13 @@
 - [后台任务](application/services/textbook_import.py) 随 API 启停，行锁领取任务；超过 5 分钟的 parsing 可重新领取，以 attempt 防止旧任务覆盖。章节和 completed 同一事务提交。失败保留原件，POST `/api/v1/admin/content/textbooks/{id}/parse` 重试。Trace 按 textbookId 和上传或重试的 traceId 查 textbook_parse_failed、stage 和 exceptionType。
 - [本地解析](infrastructure/external/textbook_parser.py)：PDF 优先书签、印刷目录，再按标题或页拆分；纯扫描件需先 OCR。DOCX 读取标题、段落和表格。上传不调用模型。管理员主动请求章节候选才向独立绑定的 knowledge_extract 发送章节标题与至多 10000 字正文；候选不自动入库。回归测试见 [test_textbook_import.py](tests/test_textbook_import.py)，只使用独立测试库。
 
+### 整书知识点复核
+
+[批量任务](application/services/knowledge_review.py) 由管理员显式 POST `/api/v1/admin/content/textbooks/{id}/knowledge-review`，正文为本书章节 UUID 数组。GET 同路径查询。上传、重启和查看详情不启动新任务。沿用 knowledge_extract 分两次调用：候选提取、按原文复核修订。核验引文、下标、难度和重复标题后写入，通过即学生可见。无正文、超过 10000 字或无合格结果转人工；引文匹配不能保证语义完全正确。
+
+- 任务记录保存在教材 metadata.knowledge_review，领取加行锁，模型调用在事务外。已保存任一知识点的章节不补写，确认前再锁章节复查。重复提交返回原进度。单章写入与进度同事务；超 5 分钟可重新领取，旧 attempt 不可提交。中断后模型调用可能重放，不承诺供应商只计费一次。
+- 连续 3 章异常暂停，查 Trace 中的 knowledge_review_failed。检查配置后显式重试（同路径 ?retry=true）。PATCH `/api/v1/admin/content/knowledge-points/{id}` 订正原记录，标题或说明变化时清除旧向量。测试见 [test_knowledge_review.py](tests/test_knowledge_review.py)。
+
 ## 快速启动
 
 ```bash

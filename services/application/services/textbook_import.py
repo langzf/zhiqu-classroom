@@ -133,14 +133,14 @@ async def receive_chunk(db, owner, transfer_id, index, size, data, ext, title, s
         return size, book
 
 
-def _locked(book_id):
+def lock_book(book_id):
     return select(Textbook).options(noload(Textbook.chapters)).where(
         Textbook.id == book_id, Textbook.deleted_at.is_(None)
     ).with_for_update().execution_options(populate_existing=True)
 
 
 async def retry(db, book_id):
-    book = await db.scalar(_locked(book_id))
+    book = await db.scalar(lock_book(book_id))
     if not book:
         raise NotFoundError("教材")
     if book.parse_status == "completed":
@@ -188,7 +188,7 @@ async def process_one():
             pages, sections = await asyncio.to_thread(parse_document, data, ext)
         stage = "save"
         async with async_session_factory.begin() as db:
-            book = await db.scalar(_locked(book_id))
+            book = await db.scalar(lock_book(book_id))
             if not book or book.metadata_.get("attempt") != attempt or book.parse_status != "parsing":
                 return True
             if await db.scalar(select(Chapter.id).where(Chapter.textbook_id == book_id).limit(1)):
@@ -211,7 +211,7 @@ async def process_one():
             "save": "保存章节失败，请重试",
         }[stage]
         async with async_session_factory.begin() as db:
-            book = await db.scalar(_locked(book_id))
+            book = await db.scalar(lock_book(book_id))
             if book and book.parse_status == "parsing" and book.metadata_.get("attempt") == attempt:
                 book.parse_status = "failed"
                 book.metadata_ = {**book.metadata_, "parse_error": reason}

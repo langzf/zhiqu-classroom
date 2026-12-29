@@ -2,7 +2,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Descriptions, Button, Spin, Tree, Typography, Tag, Card, Space, Empty, Collapse, message, Modal, Form, Input, InputNumber, Popconfirm } from 'antd';
 import { ArrowLeftOutlined, ReloadOutlined, PlusOutlined, ExperimentOutlined } from '@ant-design/icons';
-import { getTextbook, listKnowledgePoints, triggerParse, suggestPoints, createKnowledgePoint, contentError, type PointDraft } from '@/api/content';
+import KnowledgeBatch, { chapterLabels } from './KnowledgeBatch';
+import { type KnowledgeReview, updateKnowledgePoint, getTextbook, listKnowledgePoints, triggerParse, suggestPoints, createKnowledgePoint, contentError, type PointDraft } from '@/api/content';
 import type { Textbook, Chapter, KnowledgePoint } from '@zhiqu/shared';
 import { SUBJECT_LABELS, PARSE_STATUS_LABELS, formatDate, gradeLabel } from '@zhiqu/shared';
 import type { Subject, ParseStatus } from '@zhiqu/shared';
@@ -17,12 +18,17 @@ const parseStatusColor: Record<string, string> = {
   failed: 'error',
 };
 
-function chaptersToTree(chapters: Chapter[]): DataNode[] {
+function chaptersToTree(chapters: Chapter[], review: KnowledgeReview | null): DataNode[] {
   const map = new Map<string, DataNode & { children: DataNode[] }>();
   const roots: DataNode[] = [];
 
   for (const ch of chapters) {
-    map.set(ch.id, { key: ch.id, title: ch.title, children: [] });
+    const status = review?.entries[ch.id]?.state ?? 'idle';
+    const label = chapterLabels[status];
+    const color = { idle: '', running: 'processing', pending: 'default', manual: 'warning',
+      existing: 'default', approved: 'success', failed: 'error' }[status];
+    map.set(ch.id, { key: ch.id, title: <Space wrap size={4}><span>{ch.title}</span>
+      {label && <Tag color={color}>{label}</Tag>}</Space>, children: [] });
   }
   for (const ch of chapters) {
     const node = map.get(ch.id)!;
@@ -48,7 +54,10 @@ export default function TextbookDetail() {
   const [drafts, setDrafts] = useState<PointDraft[]>([]);
   const [extracting, setExtracting] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [editing, setEditing] = useState<number>();
+  const [editing, setEditing] = useState<number | string>();
+  const [review, setReview] = useState<KnowledgeReview | null>(null);
+  const [revision, setRevision] = useState(0);
+  const chapterStatus = selectedChapter ? review?.entries[selectedChapter]?.state : undefined;
   const [form] = Form.useForm<PointDraft>();
 
   const fetchDetail = useCallback(async (quiet = false) => {
@@ -85,7 +94,7 @@ export default function TextbookDetail() {
       .catch(() => { if (live) message.error('加载知识点失败'); })
       .finally(() => { if (live) setKpLoading(false); });
     return () => { live = false; };
-  }, [selectedChapter]);
+  }, [selectedChapter, chapterStatus]);
 
   async function extract() {
     if (!selectedChapter) return;
@@ -99,6 +108,11 @@ export default function TextbookDetail() {
     }
   }
 
+  function correct(point: KnowledgePoint) {
+    setEditing(point.id);
+    form.setFieldsValue({ title: point.title, description: point.description, difficulty: point.difficulty });
+  }
+
   function edit(index: number) {
     setEditing(index);
     form.setFieldsValue(drafts[index] ?? { title: '', description: '', difficulty: 3 });
@@ -108,11 +122,15 @@ export default function TextbookDetail() {
     if (!selectedChapter || saving) return;
     setSaving(true);
     try {
-      const point = await createKnowledgePoint(selectedChapter, values);
-      setKnowledgePoints(rows => [...rows, point]);
+      const point = typeof editing === 'string'
+        ? await updateKnowledgePoint(editing, values)
+        : await createKnowledgePoint(selectedChapter, values);
+      setKnowledgePoints(rows => typeof editing === 'string'
+        ? rows.map(row => row.id === point.id ? point : row) : [...rows, point]);
+      setRevision(n => n + 1);
       setDrafts(rows => rows.filter((_, index) => index !== editing));
       setEditing(undefined);
-      message.success('知识点已确认，可用于练习');
+      message.success(typeof editing === 'string' ? '订正已保存' : '知识点已确认，可用于练习');
     } catch (error) {
       message.error(contentError(error, '保存失败'));
     } finally {
@@ -134,7 +152,7 @@ export default function TextbookDetail() {
   if (loading) return <Spin size="large" style={{ display: 'block', margin: '100px auto' }} />;
   if (!textbook) return <Empty description="教材不存在" />;
 
-  const treeData = chaptersToTree(chapters);
+  const treeData = chaptersToTree(chapters, review);
   const selectedChapterObj = chapters.find((c) => c.id === selectedChapter);
 
   return (
@@ -164,6 +182,9 @@ export default function TextbookDetail() {
         </Descriptions.Item>
         <Descriptions.Item label="创建时间">{formatDate(textbook.created_at)}</Descriptions.Item>
       </Descriptions>
+      {textbook.parse_status === 'completed' && id && <KnowledgeBatch id={id} chapters={chapters}
+        review={review} setReview={setReview} revision={revision}
+        unsaved={drafts.length || extracting ? selectedChapter : null} />}
 
       <div style={{ display: 'flex', gap: 24, marginTop: 24 }}>
         {/* Chapter Tree */}
@@ -195,7 +216,7 @@ export default function TextbookDetail() {
             <Space wrap style={{ marginBottom: 16 }}>
               <Button icon={<PlusOutlined />} onClick={() => edit(-1)}>添加知识点</Button>
               <Popconfirm title="将本章文字发送给已绑定的提取模型？" onConfirm={extract}>
-                <Button icon={<ExperimentOutlined />} loading={extracting}>提取候选</Button>
+                <Button icon={<ExperimentOutlined />} loading={extracting} disabled={chapterStatus === 'running' || chapterStatus === 'pending'}>提取候选</Button>
               </Popconfirm>
             </Space>
           )}
@@ -206,7 +227,7 @@ export default function TextbookDetail() {
               <Button type="text" onClick={() => setDrafts(rows => rows.filter((_, i) => i !== index))}>忽略</Button>
             </div>
           ))}
-          <Modal forceRender title="确认知识点" open={editing !== undefined} okText="确认保存"
+          <Modal forceRender title={typeof editing === 'string' ? '订正知识点' : '确认知识点'} open={editing !== undefined} okText="确认保存"
             confirmLoading={saving} onOk={() => form.submit()} onCancel={() => !saving && setEditing(undefined)}>
             <Form form={form} layout="vertical" onFinish={save}>
               <Form.Item name="title" label="知识点名称" rules={[{ required: true, whitespace: true }]}>
@@ -231,6 +252,10 @@ export default function TextbookDetail() {
                     {kp.bloom_level && <Tag color="orange">{kp.bloom_level}</Tag>}
                   </Space>
                 ),
+                extra: <Button type="link" size="small" onClick={e => {
+                  e.stopPropagation();
+                  correct(kp);
+                }}>订正</Button>,
                 children: (
                   <div>
                     <Text>{kp.description || '暂无描述'}</Text>

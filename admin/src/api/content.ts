@@ -90,8 +90,22 @@ export function listKnowledgePoints(chapterId: string) {
   return unwrapList<KnowledgePoint>(client.get('/admin/content/chapters/' + chapterId + '/knowledge-points'));
 }
 
-export function updateKnowledgePoint(kpId: string, data: Partial<{ name: string; description: string; difficulty: number }>) {
-  return unwrap(client.patch<ApiResponse<KnowledgePoint>>(`/admin/content/knowledge-points/${kpId}`, data));
+export function updateKnowledgePoint(kpId: string, data: PointDraft) {
+  return unwrap<KnowledgePoint>(client.patch('/admin/content/knowledge-points/' + kpId, data));
+}
+
+export type ChapterReview = 'idle' | 'pending' | 'running' | 'existing' | 'approved' | 'manual' | 'failed';
+export interface KnowledgeReview {
+  state: 'idle' | 'queued' | 'running' | 'done' | 'paused';
+  entries: Record<string, { state: ChapterReview; count?: number }>;
+}
+
+export function getReview(id: string) {
+  return unwrap<KnowledgeReview>(client.get(books + '/' + id + '/knowledge-review'));
+}
+
+export function startReview(id: string, chapterIds: string[], retry: boolean) {
+  return unwrap<KnowledgeReview>(client.post(books + '/' + id + '/knowledge-review', chapterIds, { params: { retry } }));
 }
 
 export function deleteKnowledgePoint(kpId: string) {
