@@ -25,10 +25,10 @@ function chaptersToTree(chapters: Chapter[], review: KnowledgeReview | null): Da
   for (const ch of chapters) {
     const status = review?.entries[ch.id]?.state ?? 'idle';
     const label = chapterLabels[status];
-    const color = { idle: '', running: 'processing', pending: 'default', manual: 'warning',
+    const color = { idle: '', running: 'processing', pending: 'default', manual: 'warning', skipped: 'default', empty: 'default',
       existing: 'default', approved: 'success', failed: 'error' }[status];
     map.set(ch.id, { key: ch.id, title: <Space wrap size={4}><span>{ch.title}</span>
-      {label && <Tag color={color}>{label}</Tag>}</Space>, children: [] });
+      {label && <Tag color={color} title={review?.entries[ch.id]?.reason}>{label}</Tag>}</Space>, children: [] });
   }
   for (const ch of chapters) {
     const node = map.get(ch.id)!;
@@ -100,7 +100,9 @@ export default function TextbookDetail() {
     if (!selectedChapter) return;
     setExtracting(true);
     try {
-      setDrafts(await suggestPoints(selectedChapter));
+      const points = await suggestPoints(selectedChapter);
+      setDrafts(points);
+      if (!points.length) message.info('本章未提取到可用知识点，可手动添加');
     } catch (error) {
       message.error(contentError(error, '提取失败，请稍后重试'));
     } finally {

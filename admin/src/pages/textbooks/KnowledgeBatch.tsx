@@ -6,7 +6,7 @@ import { contentError, getReview, startReview, type KnowledgeReview } from '@/ap
 
 export const chapterLabels = {
   idle: '', pending: '排队中', running: '审核中', approved: '已入库',
-  manual: '需人工处理', existing: '已有知识点', failed: '失败',
+  skipped: '非教学页', empty: '无知识点', manual: '需人工处理', existing: '已有知识点', failed: '失败',
 };
 
 interface Props {
@@ -47,10 +47,13 @@ export default function KnowledgeBatch({ id, chapters, review, setReview, unsave
   const eligible = chapters.filter(c => review.entries[c.id]?.state === 'idle' && c.id !== unsaved);
   const retry = chapters.filter(c => ['failed', 'pending'].includes(review.entries[c.id]?.state) && c.id !== unsaved);
   const total = entries.filter(e => !['idle', 'existing'].includes(e.state)).length;
-  const done = entries.filter(e => ['approved', 'manual', 'failed'].includes(e.state)).length;
+  const done = entries.filter(e => ['approved', 'skipped', 'empty', 'manual', 'failed'].includes(e.state)).length;
   const count = entries.reduce((n, e) => n + (e.count ?? 0), 0);
   const manual = entries.filter(e => e.state === 'manual').length;
-  const errors = entries.filter(e => e.state === 'failed').length;
+  const skipped = entries.filter(e => e.state === 'skipped').length;
+  const empty = entries.filter(e => e.state === 'empty').length;
+  const failures = entries.filter(e => e.state === 'failed');
+  const reasons = [...new Set(failures.map(e => e.reason).filter(Boolean))];
   const existing = entries.filter(e => e.state === 'existing').length;
   const paused = review.state === 'paused';
 
@@ -75,14 +78,18 @@ export default function KnowledgeBatch({ id, chapters, review, setReview, unsave
       {total > 0 && <Typography.Text>{done} / {total} 章 · 自动入库 {count} 条</Typography.Text>}
       {!!existing && <Typography.Text type="secondary">已有知识点 {existing} 章</Typography.Text>}
       {!!manual && <Typography.Text type="warning">需人工处理 {manual} 章</Typography.Text>}
-      {!!errors && <Typography.Text type="danger">失败 {errors} 章</Typography.Text>}
+      {!!skipped && <Typography.Text type="secondary">已跳过 {skipped} 个非教学页</Typography.Text>}
+      {!!empty && <Typography.Text type="secondary">无知识点 {empty} 章</Typography.Text>}
+      {!!failures.length && <Typography.Text type="danger">失败 {failures.length} 章</Typography.Text>}
       {!busy && !paused && !!eligible.length && <Button type="primary" icon={<ExperimentOutlined />}
         disabled={sending} onClick={() => setChoosing(true)}>批量提取并审核</Button>}
       {!busy && !!retry.length && <Button icon={<ReloadOutlined />} loading={sending}
         onClick={() => run(retry.map(c => c.id), true)}>重试未完成章节</Button>}
     </Space>
     {busy && <Progress percent={Math.floor(done * 100 / Math.max(1, total))} status="active" />}
-    {paused && <Alert type="warning" message="连续三章失败，已暂停。请检查提取模型配置后重试。" />}
+    {(paused || (!busy && reasons.length > 0)) && <Alert type="warning" showIcon
+      message={paused ? '连续三章处理失败，任务已暂停' : '部分章节处理失败'}
+      description={reasons.length ? reasons.join('；') : '可重试未完成章节，已入库的知识点将保留。'} />}
     {choosing && <ChapterSelection eligible={eligible} unsaved={!!unsaved}
       sending={sending} onClose={() => setChoosing(false)} onStart={keys => run(keys, false)} />}
   </div>;

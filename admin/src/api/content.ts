@@ -97,10 +97,10 @@ export function updateKnowledgePoint(kpId: string, data: PointDraft) {
   return unwrap<KnowledgePoint>(client.patch('/admin/content/knowledge-points/' + kpId, data));
 }
 
-export type ChapterReview = 'idle' | 'pending' | 'running' | 'existing' | 'approved' | 'manual' | 'failed';
+export type ChapterReview = 'idle' | 'pending' | 'running' | 'existing' | 'approved' | 'skipped' | 'empty' | 'manual' | 'failed';
 export interface KnowledgeReview {
   state: 'idle' | 'queued' | 'running' | 'done' | 'paused';
-  entries: Record<string, { state: ChapterReview; count?: number }>;
+  entries: Record<string, { state: ChapterReview; count?: number; reason?: string }>;
 }
 
 export function getReview(id: string) {

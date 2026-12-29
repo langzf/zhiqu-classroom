@@ -2,8 +2,8 @@ import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
-from uuid import uuid4
+from unittest.mock import AsyncMock, Mock
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -144,3 +144,64 @@ async def test_restart_reclaims_with_new_attempt(api, monkeypatch):
         assert result == "superseded"
         assert await review._finish(db, book, chapter, new, "manual", []) == "manual"
     assert (await client.get(f"admin/content/chapters/{chapter}/knowledge-points")).json()["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_paused_cover_pages_resume_without_model_calls(api, monkeypatch):
+    client, llm, url, ids = await setup(api, monkeypatch)
+    db = api[1]
+    pages = ["义 务 教 育 教 科 书\n一年级 上册", "义务教育教科书 一年级 上册 出版社 编著",
+             "义务教育教科书 数学 出版社 责任编辑", "目 录\n数一数 1"]
+    entries = {}
+    for i, key in enumerate(ids):
+        chapter = await db.get(Chapter, UUID(key))
+        chapter.title = f"第 {i+1} 页"
+        chapter.content_text = pages[i]
+        entries[key] = {"state": "failed" if i < 3 else "pending"}
+    book = await db.get(Textbook, chapter.textbook_id)
+    review.save(book, {"state": "paused", "entries": entries, "errors": 3})
+    await db.flush()
+    assert not await review.process_one()
+    await client.post(url + "?retry=true", json=ids)
+    for _ in ids:
+        assert await review.process_one()
+    result = (await client.get(url)).json()["data"]
+    assert result["state"] == "done"
+    assert all(e["state"] == "skipped" for e in result["entries"].values())
+    assert (await client.post(url + "?retry=true", json=ids)).json()["data"] == result
+    llm.chat.assert_not_awaited()
+    assert not review.non_teaching_page("第 1 页", "5以内的加法")
+    assert not review.non_teaching_page("第一章", "目录\n教学内容")
+
+
+@pytest.mark.asyncio
+async def test_no_candidates_does_not_pause_or_run_second_pass(api, monkeypatch):
+    client, llm, url, ids = await setup(api, monkeypatch)
+    await client.post(url, json=ids)
+    llm.chat.side_effect = [reply(), reply(), reply(), reply(DRAFT), reply(FINAL)]
+    for _ in ids:
+        assert await review.process_one()
+    result = (await client.get(url)).json()["data"]
+    assert result["state"] == "done"
+    assert sorted(e["state"] for e in result["entries"].values()) == ["approved", "empty", "empty", "empty"]
+    assert llm.chat.await_count == 5
+
+
+@pytest.mark.asyncio
+async def test_bad_responses_are_failures_with_bounded_diagnostics(api, monkeypatch):
+    client, llm, url, ids = await setup(api, monkeypatch)
+    trace = Mock()
+    monkeypatch.setattr(review, "event", trace)
+    await client.post(url, json=ids)
+    llm.chat.side_effect = [SimpleNamespace(content="private malformed response"),
+                            SimpleNamespace(content="{}"), reply(DRAFT), reply({"index": 0})]
+    for _ in range(3):
+        assert await review.process_one()
+    result = (await client.get(url)).json()["data"]
+    assert result["state"] == "paused"
+    failed = [e for e in result["entries"].values() if e["state"] == "failed"]
+    assert len(failed) == 3 and all("格式" in e["reason"] for e in failed)
+    logs = [call.kwargs for call in trace.call_args_list if call.args[0] == "knowledge_review_failed"]
+    assert [(x["stage"], x["responseType"]) for x in logs] == [
+        ("extract", "invalid_json"), ("extract", "dict"), ("review", "list")]
+    assert "private" not in str(logs) and "认识山水" not in str(logs)

@@ -34,6 +34,35 @@ def _clean(text):
     return " ".join(text.replace("\x00", "").split())
 
 
+def _column_toc(pages, start, offset):
+    """Some PDFs extract the titles and numbers as separate, unordered columns."""
+    lines = ["".join(line.split()) for line in pages[start].splitlines() if line.strip()]
+    numbers = [int(line) for line in lines if re.fullmatch(r"[0-9]{1,4}", line)]
+    if len(numbers) < 3 or len(set(numbers)) != len(numbers):
+        return []
+    # Require the whole title column before the number column. A partial match
+    # must not replace normal line-by-line contents or swallow later sections.
+    first_number = next(i for i, line in enumerate(lines) if line.isdigit())
+    titles = set(lines[1:first_number])
+    if (first_number != len(numbers) + 1 or len(titles) != len(numbers)
+            or any(not 2 <= len(title) <= 80 for title in titles)
+            or any(not line.isdigit() for line in lines[first_number:first_number + len(numbers)])):
+        return []
+    entries = []
+    for number in sorted(numbers):
+        index = number + offset
+        if not start < index < len(pages):
+            return []
+        headings = {"".join(line.split()) for line in pages[index].splitlines()}
+        matches = headings & titles
+        if len(matches) != 1:
+            return []
+        title = matches.pop()
+        titles.remove(title)
+        entries.append((title, index, 1))
+    return entries
+
+
 def _printed_toc(pages):
     """Map printed page numbers to physical pages using repeated footer evidence."""
     start = next((i for i, text in enumerate(pages[:20])
@@ -48,6 +77,9 @@ def _printed_toc(pages):
     if not offsets or offsets.most_common(1)[0][1] < 3:
         return []
     offset = offsets.most_common(1)[0][0]
+    columns = _column_toc(pages, start, offset)
+    if columns:
+        return columns
     entries = []
     for i in range(start, min(start + 16, len(pages))):
         if entries and i >= entries[0][1]:

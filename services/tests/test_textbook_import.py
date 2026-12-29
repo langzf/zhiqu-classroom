@@ -206,3 +206,12 @@ def test_parser_size_limit_and_download_cleanup(tmp_path, monkeypatch, store):
     assert path.stat().st_size == 5
     response.close.assert_called_once()
     response.release_conn.assert_called_once()
+
+
+def test_column_toc_matches_printed_numbers_to_actual_headings():
+    pages = ["封面", "目录\n数学游戏\n认识立体图形\n11～ 20的认识\n4\n1\n3\n一\n二",
+             "数学游戏\n1", "例题\n2", "观察物品\n认识立体图形\n一\n3", "11～20的认识\n二\n4"]
+    assert _printed_toc(pages) == [("数学游戏", 2, 1), ("认识立体图形", 4, 1), ("11～20的认识", 5, 1)]
+    assert not _printed_toc([pages[0], pages[1].replace("数学游戏", "缺页\n数学游戏"), *pages[2:]])
+    pages[4] = "其他内容\n3"
+    assert not _printed_toc(pages)
