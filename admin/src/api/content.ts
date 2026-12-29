@@ -1,6 +1,6 @@
 import axios from 'axios';
 import type { ApiResponse, PaginatedData } from '@zhiqu/shared';
-import type { Textbook, Chapter, KnowledgePoint, GeneratedResource } from '@zhiqu/shared';
+import type { ExerciseType, Textbook, Chapter, KnowledgePoint, GeneratedResource } from '@zhiqu/shared';
 import { client, unwrap, unwrapPaged, unwrapList } from './client';
 
 // ── 教材 ──
@@ -131,12 +131,14 @@ export interface ExercisePlan {
   ids: string[];
   unit: 'total' | 'chapter' | 'point';
   count: number;
-  exercise_type: string;
+  exercise_types: ExerciseType[] | null;
   difficulty: number;
 }
 export interface ExerciseJob {
   id: string; total: number; saved: number; state: 'queued' | 'running' | 'failed' | 'done';
-  exercise_type: string; difficulty: number;
+  exercise_type: ExerciseType | 'auto' | 'mixed'; difficulty: number;
+  exercise_types: ExerciseType[] | null;
+  type_counts: Partial<Record<ExerciseType, number>>;
 }
 
 export function exerciseBooks() {

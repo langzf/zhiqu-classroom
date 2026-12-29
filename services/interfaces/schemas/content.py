@@ -10,7 +10,7 @@ from datetime import datetime
 from uuid import UUID
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from interfaces.schemas.base import OrmBase
 
@@ -140,6 +140,9 @@ class GenerateResourceRequest(BaseModel):
 # ── Exercise Generation ───────────────────────────────
 
 
+ExerciseKind = Literal["choice", "fill_blank", "short_answer", "true_false"]
+
+
 class ExerciseBatchRequest(BaseModel):
     request_id: UUID
     scope: Literal["book", "chapter", "point"]
@@ -148,7 +151,16 @@ class ExerciseBatchRequest(BaseModel):
     count: int = Field(ge=1, le=100)
     expected_total: int = Field(ge=1, le=2000)
     difficulty: int = Field(ge=1, le=5)
-    exercise_type: Literal["choice", "fill_blank", "short_answer", "true_false"]
+    exercise_type: ExerciseKind | None = None  # Legacy single-type clients
+    exercise_types: list[ExerciseKind] | None = Field(None, min_length=1, max_length=4)
+
+    @model_validator(mode="after")
+    def validate_types(self):
+        if self.exercise_type and self.exercise_types:
+            raise ValueError("请勿同时提交单题型和题型列表")
+        if self.exercise_types and len(set(self.exercise_types)) != len(self.exercise_types):
+            raise ValueError("题型不能重复")
+        return self
 
 
 class ExerciseGenerateRequest(BaseModel):

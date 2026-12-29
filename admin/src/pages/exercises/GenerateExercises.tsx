@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Col, Form, InputNumber, Modal, Progress, Row, Segmented, Select, Space, Typography } from 'antd';
+import { Alert, Button, Checkbox, Col, Form, InputNumber, Modal, Progress, Row, Segmented, Select, Space, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
-import { EXERCISE_TYPE_LABELS, gradeLabel } from '@zhiqu/shared';
+import { EXERCISE_TYPE_LABELS, EXERCISE_TYPES, gradeLabel, type ExerciseType } from '@zhiqu/shared';
 import {
   bookTopics, contentError, exerciseBooks, exerciseJob, generateExercises, retryExercises,
   type BookTopic, type ExerciseBook, type ExerciseJob, type ExercisePlan,
 } from '@/api/content';
 
 type Props = { open: boolean; close: () => void; refresh: () => void };
-const defaults: ExercisePlan = { scope: 'book', ids: [], unit: 'total', count: 5, exercise_type: 'choice', difficulty: 3 };
+const defaults: ExercisePlan = { scope: 'book', ids: [], unit: 'total', count: 5, exercise_types: null, difficulty: 3 };
+const modes = [
+  { value: 'auto', label: '按知识点智能选题型' }, { value: 'custom', label: '指定题型' },
+];
+const typeOptions = EXERCISE_TYPES.map(value => ({
+  value, label: value === 'choice' ? '单选题' : EXERCISE_TYPE_LABELS[value],
+}));
 const scopes = [
   { value: 'book', label: '整本教材' }, { value: 'chapter', label: '按章节' }, { value: 'point', label: '按知识点' },
 ];
@@ -94,7 +100,8 @@ export default function GenerateExercises({ open, close, refresh }: Props) {
   const selected = topics.filter(t => plan.scope === 'book' || ids.has(plan.scope === 'chapter' ? t.chapter_id : t.id));
   const chapterCount = new Set(selected.map(t => t.chapter_id)).size;
   const total = plan.count * (plan.unit === 'total' ? 1 : plan.unit === 'chapter' ? chapterCount : selected.length);
-  const valid = !!book && selected.length > 0 && total > 0 && total <= 2000 && plan.difficulty > 0
+  const custom = plan.exercise_types !== null;
+  const valid = (!custom || !!plan.exercise_types?.length) && !!book && selected.length > 0 && total > 0 && total <= 2000 && plan.difficulty > 0
     && plan.count <= (plan.unit === 'total' ? 100 : 20);
   function change(fields: Partial<ExercisePlan>) {
     requestId.current = undefined;
@@ -126,6 +133,9 @@ export default function GenerateExercises({ open, close, refresh }: Props) {
       <Space wrap>
         <Typography.Text strong>{books.find(b => b.id === book)?.title}</Typography.Text>
         <Typography.Text>{active ? '正在生成' : job.state === 'failed' ? '生成中断' : '已完成'} · 已入库 {job.saved} / {job.total} 题</Typography.Text>
+        {typeOptions.map(({ value, label }) => job.type_counts?.[value]
+          ? <Typography.Text type="secondary" key={value}>{label} {job.type_counts[value]}</Typography.Text>
+          : null)}
         {job.state === 'failed' && <Button icon={<ReloadOutlined />} loading={sending}
           onClick={() => submit(true)}>继续生成剩余题目</Button>}
         {error && <Typography.Text type="danger">{error}</Typography.Text>}
@@ -159,15 +169,21 @@ export default function GenerateExercises({ open, close, refresh }: Props) {
               : topics.map(t => ({ value: t.id, label: t.chapter + ' · ' + t.title }))} />
         </Form.Item>}
         <Row gutter={16}>
-          <Col span={16}><Form.Item label="题型">
-            <Select value={plan.exercise_type} onChange={exercise_type => change({ exercise_type })}
-              options={Object.entries(EXERCISE_TYPE_LABELS).map(([value, label]) => ({ value, label }))} />
+          <Col xs={24} sm={16}><Form.Item label="题型">
+            <Segmented block options={modes} value={custom ? 'custom' : 'auto'}
+              onChange={mode => change({ exercise_types: mode === 'auto' ? null : ['choice'] })} />
           </Form.Item></Col>
-          <Col span={8}><Form.Item label="难度 (1-5)">
+          <Col xs={24} sm={8}><Form.Item label="难度 (1-5)">
             <InputNumber min={1} max={5} precision={0} style={{ width: '100%' }} value={plan.difficulty || null}
               onChange={v => change({ difficulty: v ?? 0 })} />
           </Form.Item></Col>
         </Row>
+        {custom && <Form.Item label="可选题型（多选）" required
+          validateStatus={plan.exercise_types?.length ? undefined : 'error'}
+          help={plan.exercise_types?.length ? undefined : '请至少选择一种题型'}>
+          <Checkbox.Group<ExerciseType> options={typeOptions} value={plan.exercise_types ?? []}
+            onChange={exercise_types => change({ exercise_types })} />
+        </Form.Item>}
         <Row gutter={16}>
           <Col span={16}><Form.Item label="题量分配">
             <Select options={units} value={plan.unit} onChange={unit => change({ unit, count: 1 })} />

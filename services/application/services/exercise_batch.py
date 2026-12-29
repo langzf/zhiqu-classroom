@@ -28,7 +28,7 @@ def topics(book_id):
     return (
         select(KnowledgePoint.id, KnowledgePoint.title, KnowledgePoint.description,
                Chapter.id.label("chapter_id"), Chapter.title.label("chapter"),
-               Textbook.title.label("book"), Textbook.grade_range)
+               Textbook.title.label("book"), Textbook.grade_range, Textbook.subject)
         .select_from(KnowledgePoint).join(Chapter).join(Textbook)
         .where(Textbook.id == book_id, Textbook.deleted_at.is_(None), Textbook.parse_status == "completed")
         .order_by(Chapter.sort_order, Chapter.id, KnowledgePoint.id)
@@ -87,7 +87,20 @@ def summary(book):
     job = (book.metadata_ or {}).get(KEY)
     if not job:
         return None
-    return {k: job[k] for k in ("id", "state", "total", "saved", "exercise_type", "difficulty")}
+    result = {k: job[k] for k in ("id", "state", "total", "saved", "exercise_type", "difficulty")}
+    return {**result, "exercise_types": _types(job), "type_counts": _counts(job)}
+
+
+def _types(job):
+    if "exercise_types" in job:
+        return job["exercise_types"]
+    return [job["exercise_type"]]
+
+
+def _counts(job):
+    if "type_counts" in job:
+        return dict(job["type_counts"])
+    return {job["exercise_type"]: job["saved"]} if job["saved"] else {}
 
 
 def _store(book, job):
@@ -112,8 +125,10 @@ async def start(db, book_id, body):
         raise ConflictError("本教材已有出题任务，请查看进度")
     ids = plan((await db.execute(topics(book_id))).all(), body)
     config = await _resolve(db)
+    kinds = [body.exercise_type] if body.exercise_type else body.exercise_types
+    mode = "auto" if not kinds else kinds[0] if len(kinds) == 1 else "mixed"
     job = dict(id=str(body.request_id), state="queued", total=len(ids), saved=0, ids=ids,
-               exercise_type=body.exercise_type, difficulty=body.difficulty,
+               exercise_type=mode, exercise_types=kinds, type_counts={}, difficulty=body.difficulty,
                revision=config.config_revision if config else None, trace=trace_id_var.get())
     _store(book, job)
     await db.flush()
@@ -159,7 +174,7 @@ async def _generate(book_id, job):
     llm = LLMClient.from_config(config) if config else get_llm_client()
     try:
         return await ExerciseService.generate_slots(llm, [by_id[key] for key in ids],
-                                                    job["exercise_type"], job["difficulty"])
+                                                    _types(job), job["difficulty"], _counts(job))
     finally:
         if config:
             await llm.close()
@@ -172,6 +187,7 @@ async def _finish(book_id, job, resources):
         if not current or current.get("attempt") != job["attempt"] or current["state"] != "running":
             return False
         fingerprints = set(job.get("fingerprints", []))
+        counts = _counts(job)
         for resource in resources:
             content = resource.content_json
             normalized = "".join(content["question"].split()).casefold()
@@ -180,10 +196,12 @@ async def _finish(book_id, job, resources):
                 raise ValueError("duplicate question in batch")
             fingerprints.add(fingerprint)
             content["batch_id"] = job["id"]
+            kind = content["exercise_type"]
+            counts[kind] = counts.get(kind, 0) + 1
         saved = job["saved"] + len(resources)
         state = "failed" if not resources else "done" if saved == job["total"] else "queued"
         db.add_all(resources)
-        progress = {**job, "state": state, "saved": saved, "fingerprints": list(fingerprints)}
+        progress = {**job, "state": state, "saved": saved, "type_counts": counts, "fingerprints": list(fingerprints)}
         if state == "done":
             progress.pop("fingerprints")
             progress.pop("ids")

@@ -108,3 +108,75 @@ async def test_batch_attribution_failure_retry_and_replay(api, monkeypatch):
     assert len(rows) == 7 and model.chat.await_count == 4
     assert {str(r.knowledge_point_id): r.title for r in rows} == {t["id"]: t["title"] for t in topics[-7:]}
     assert all(r.content_json["chapter"] == "基础" for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_type_selection_and_retry(api, monkeypatch):
+    client, db, actor, _, admin = api
+    actor.sub, actor.role = admin, "admin"
+    book = Textbook(id=uuid4(), title="语文", subject="chinese", grade_range="grade_1",
+                    source_file_url="test.pdf", parse_status="completed")
+    chapter = Chapter(title="识字", textbook=book)
+    db.add(KnowledgePoint(chapter=chapter, title="字形", description="分辨近似字"))
+    await db.flush()
+    path = f"admin/content/textbooks/{book.id}/exercise-batch"
+
+    @asynccontextmanager
+    async def begin():
+        async with db.begin_nested():
+            yield db
+
+    monkeypatch.setattr(batch, "async_session_factory", SimpleNamespace(begin=begin))
+    llm = AsyncMock()
+    monkeypatch.setattr(batch, "get_llm_client", lambda: llm)
+    body = request(count=2, expected_total=2).model_dump(mode="json")
+    assert (await client.post(path, json={**body, "exercise_types": ["choice"]})).status_code == 422
+    del body["exercise_type"]
+    for bad in [[], ["unknown"], ["choice", "choice"]]:
+        assert (await client.post(path, json={**body, "exercise_types": bad})).status_code == 422
+
+    def result(kind):
+        items = [dict(slot=1, question="判断", exercise_type="true_false", answer=False, explanation="错误原因"),
+                 dict(slot=0, question="填空____", exercise_type=kind, answer="字", explanation="解释")]
+        return SimpleNamespace(content=json.dumps(items), model_name="demo")
+
+    llm.chat.side_effect = [result("fill_blank"), result("short_answer"), result("fill_blank")]
+    auto = (await client.post(path, json=body)).json()["data"]
+    assert auto["exercise_type"] == "auto"
+    assert await batch.process_one()
+    prompt = json.loads(llm.chat.await_args.kwargs["user_content"])
+    assert len(prompt["允许题型"]) == 4 and prompt["学科"] == "chinese"
+    assert prompt["slots"][0]["description"] == "分辨近似字"
+    assert (await client.get(path)).json()["data"]["type_counts"] == {"fill_blank": 1, "true_false": 1}
+    rows = (await client.get("admin/content/exercises?exercise_type=true_false")).json()["data"]
+    assert rows["total"] == 1 and rows["items"][0]["content_json"]["answer"] is False
+
+    allowed = ["fill_blank", "true_false"]
+    body.update(request_id=str(uuid4()), exercise_types=allowed)
+    assert (await client.post(path, json=body)).json()["data"]["exercise_types"] == allowed
+    assert await batch.process_one()
+    failed = (await client.get(path)).json()["data"]
+    assert failed["state"] == "failed" and failed["saved"] == 0 and not failed["type_counts"]
+    assert (await client.post(path + "/" + failed["id"] + "/retry")).status_code == 200
+    assert await batch.process_one()
+    assert list(json.loads(llm.chat.await_args.kwargs["user_content"])["允许题型"]) == allowed
+    done = (await client.get(path)).json()["data"]
+    assert done["state"] == "done" and done["type_counts"] == {"fill_blank": 1, "true_false": 1}
+
+
+def test_previous_job_summary():
+    old = dict(id="legacy", state="failed", total=10, saved=5, exercise_type="choice", difficulty=3)
+    job = batch.summary(SimpleNamespace(metadata_={batch.KEY: old}))
+    assert job["exercise_types"] == ["choice"] and job["type_counts"] == {"choice": 5}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,answer", [("fill_blank", []), ("true_false", "也许"), ("short_answer", {})])
+async def test_invalid_non_choice_answers(kind, answer):
+    row = SimpleNamespace(chapter="识字", title="字形", description="认识字形", book="语文",
+                          grade_range="grade_1", subject="chinese")
+    model = AsyncMock()
+    item = dict(slot=0, exercise_type=kind, question="题目", explanation="说明", answer=answer)
+    model.chat.return_value = SimpleNamespace(content=json.dumps([item]), model_name="demo")
+    with pytest.raises(ValueError):
+        await batch.ExerciseService.generate_slots(model, [row], None, 3, {})

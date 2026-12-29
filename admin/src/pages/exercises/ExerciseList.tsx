@@ -11,6 +11,7 @@ import ChoiceReview from './ChoiceReview';
 import { EXERCISE_TYPE_LABELS } from '@zhiqu/shared';
 
 const { Title } = Typography;
+const typeLabels = { ...EXERCISE_TYPE_LABELS, choice: '单选题' };
 
 export default function ExerciseList() {
   const [data, setData] = useState<GeneratedResource[]>([]);
@@ -56,11 +57,11 @@ export default function ExerciseList() {
 
   const columns: ColumnsType<GeneratedResource> = [
     {
-      title: '资源类型',
+      title: '题型',
       dataIndex: ['content_json', 'exercise_type'],
       width: 140,
       render: (t: string) => {
-        return <Tag color="blue">{EXERCISE_TYPE_LABELS[t as keyof typeof EXERCISE_TYPE_LABELS] ?? '习题'}</Tag>;
+        return <Tag color="blue">{typeLabels[t as keyof typeof typeLabels] ?? '习题'}</Tag>;
       },
     },
     {
@@ -112,7 +113,7 @@ export default function ExerciseList() {
             style={{ width: 160 }}
             value={typeFilter}
             onChange={value => { setPage(1); setTypeFilter(value); }}
-            options={Object.entries(EXERCISE_TYPE_LABELS).map(([k, v]) => ({
+            options={Object.entries(typeLabels).map(([k, v]) => ({
               value: k,
               label: v,
             }))}

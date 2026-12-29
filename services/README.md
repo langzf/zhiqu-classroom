@@ -65,6 +65,8 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 [后台出题服务](application/services/exercise_batch.py)：管理员通过 GET `/api/v1/admin/content/exercise-books` 和 `/api/v1/admin/content/textbooks/{id}/exercise-topics` 读取目录，同教材下 POST `exercise-batch` 提交范围 book/chapter/point、ids、题型、难度、数量单位 total/chapter/point、count、expected_total 和 request_id。总量模式 1–100 题，按章或知识点每项 1–20 题，单次最多 2000 题。旧单知识点接口保持兼容。
 
+批量接口省略题型或传 `exercise_types: null` 时，模型依据学科、年级、章节和知识点逐题决定。数组限制可选题型（choice、fill_blank、true_false、short_answer），不能为空或重复。旧请求可单独传 `exercise_type`。实际题型按题写入 content_json，任务 `type_counts` 只统计已提交的批次，重试沿用原范围。
+
 同一教材保留最近一次任务，GET `exercise-batch` 查询，POST `exercise-batch/{job_id}/retry` 继续失败批次。按教材加锁，校验归属和题量，最近请求号防重。每批最多 5 题，按 slot 校验归属、检查任务内重复题干，生成资源与进度同事务提交。跟踪 Trace 的 exercise_batch_failed 及 offset。任务中断超过 5 分钟可重新领取，模型调用可能重复。参见[测试](tests/test_exercise_batch.py)。
 
 ## 单选题核验
