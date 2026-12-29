@@ -32,11 +32,18 @@ export default function ChoiceReview({ resource, close }: { resource?: Generated
     let live = true;
     const timer = setTimeout(() => {
       exerciseTopics(search).then(rows => {
-        if (live) setTopics(rows.map(t => ({ value: t.id, label: t.book + ' · ' + t.title + ' · ' + t.grade_range })));
+        if (!live) return;
+        const options = rows.map(t => ({ value: t.id, label: t.book + ' · ' + t.title + ' · ' + t.grade_range }));
+        if (!search && resource?.knowledge_point_id && typeof source?.knowledge_point === 'string'
+          && !options.some(o => o.value === resource.knowledge_point_id)) {
+          options.unshift({ value: resource.knowledge_point_id,
+            label: [source.book, source.chapter, source.knowledge_point].filter(Boolean).join(' · ') });
+        }
+        setTopics(options);
       }).catch(() => { if (live) setError('知识点加载失败'); });
     }, 200);
     return () => { live = false; clearTimeout(timer); };
-  }, [search]);
+  }, [search, resource, source]);
 
   useEffect(() => {
     let live = true;

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from uuid import UUID
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -138,6 +138,17 @@ class GenerateResourceRequest(BaseModel):
 
 
 # ── Exercise Generation ───────────────────────────────
+
+
+class ExerciseBatchRequest(BaseModel):
+    request_id: UUID
+    scope: Literal["book", "chapter", "point"]
+    ids: list[UUID] = Field(default_factory=list, max_length=10000)
+    unit: Literal["total", "chapter", "point"]
+    count: int = Field(ge=1, le=100)
+    expected_total: int = Field(ge=1, le=2000)
+    difficulty: int = Field(ge=1, le=5)
+    exercise_type: Literal["choice", "fill_blank", "short_answer", "true_false"]
 
 
 class ExerciseGenerateRequest(BaseModel):

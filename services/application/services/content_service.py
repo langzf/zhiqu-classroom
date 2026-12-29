@@ -391,7 +391,7 @@ class ContentService:
         count_stmt = select(func.count()).select_from(base.subquery())
         total = (await self.db.execute(count_stmt)).scalar() or 0
         stmt = (
-            base.order_by(GeneratedResource.created_at.desc())
+            base.order_by(GeneratedResource.created_at.desc(), GeneratedResource.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         )

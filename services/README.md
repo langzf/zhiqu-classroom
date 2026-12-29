@@ -61,6 +61,12 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 本地回归：在 services 下用 Python 3.11+ 安装 requirements.txt，设置 DATABASE_URL 与 ZQ_TEST_DATABASE_URL 指向同一个**临时** PostgreSQL + pgvector 库，执行 `alembic upgrade head` 和 `python -m pytest -q tests`。不设置后者会跳过数据库集成测试。外部模型、存储、语音和 Trace 使用模拟响应。
 
+## 批量出题
+
+[后台出题服务](application/services/exercise_batch.py)：管理员通过 GET `/api/v1/admin/content/exercise-books` 和 `/api/v1/admin/content/textbooks/{id}/exercise-topics` 读取目录，同教材下 POST `exercise-batch` 提交范围 book/chapter/point、ids、题型、难度、数量单位 total/chapter/point、count、expected_total 和 request_id。总量模式 1–100 题，按章或知识点每项 1–20 题，单次最多 2000 题。旧单知识点接口保持兼容。
+
+同一教材保留最近一次任务，GET `exercise-batch` 查询，POST `exercise-batch/{job_id}/retry` 继续失败批次。按教材加锁，校验归属和题量，最近请求号防重。每批最多 5 题，按 slot 校验归属、检查任务内重复题干，生成资源与进度同事务提交。跟踪 Trace 的 exercise_batch_failed 及 offset。任务中断超过 5 分钟可重新领取，模型调用可能重复。参见[测试](tests/test_exercise_batch.py)。
+
 ## 单选题核验
 
 1. 前置：学生账号有效、student_profiles.grade 为 grade_1 至 grade_12，教材已解析、未删除且年级范围匹配，知识点已关联章节和教材。缺少有效年级不允许分配。备份并迁移数据库后，先发后端，再更新管理端、H5、小程序。

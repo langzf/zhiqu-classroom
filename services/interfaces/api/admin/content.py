@@ -9,7 +9,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Body, File, Form, Query, UploadFile
 
-from application.services import textbook_import, knowledge_review
+from application.services import textbook_import, knowledge_review, exercise_batch
 from shared.tutor_context import Subject
 
 from shared.response import ok, paged
@@ -19,7 +19,7 @@ from interfaces.schemas.content import (
     ChapterTree,
     KnowledgePointCreate, KnowledgePointOut, PointDraft,
     GeneratedResourceOut, GenerateResourceRequest,
-    ExerciseGenerateRequest, ExerciseCreate, ExerciseOut,
+    ExerciseBatchRequest, ExerciseGenerateRequest, ExerciseCreate, ExerciseOut,
     PromptTemplateCreate, PromptTemplateUpdate, PromptTemplateOut,
 )
 from interfaces.api.deps import AdminUser, ContentSvc, ExerciseSvc, PromptSvc, DbSession
@@ -27,7 +27,7 @@ from interfaces.api.deps import AdminUser, ContentSvc, ExerciseSvc, PromptSvc, D
 
 @asynccontextmanager
 async def import_lifespan(app):
-    workers = [asyncio.create_task(service.run_worker()) for service in (textbook_import, knowledge_review)]
+    workers = [asyncio.create_task(service.run_worker()) for service in (textbook_import, knowledge_review, exercise_batch)]
     try:
         yield
     finally:
@@ -186,6 +186,31 @@ async def generate_resource(
 
 
 # ── 习题 ──────────────────────────────────────────────
+
+@router.get("/exercise-books", summary="已解析的教材")
+async def exercise_books(db: DbSession, _admin: AdminUser):
+    return ok([dict(row) for row in await exercise_batch.catalog(db)])
+
+
+@router.get("/textbooks/{book_id}/exercise-topics", summary="本教材的全部出题范围")
+async def book_topics(book_id: UUID, db: DbSession, _admin: AdminUser):
+    return ok(await exercise_batch.directory(db, book_id))
+
+
+@router.get("/textbooks/{book_id}/exercise-batch", summary="最近的出题任务")
+async def batch_status(book_id: UUID, svc: ContentSvc, _admin: AdminUser):
+    return ok(exercise_batch.summary(await svc.get_textbook(book_id, completed_only=True)))
+
+
+@router.post("/textbooks/{book_id}/exercise-batch", summary="按教材、章节或知识点批量出题")
+async def start_batch(book_id: UUID, body: ExerciseBatchRequest, db: DbSession, _admin: AdminUser):
+    return ok(await exercise_batch.start(db, book_id, body))
+
+
+@router.post("/textbooks/{book_id}/exercise-batch/{job_id}/retry", summary="从上次失败的批次继续")
+async def retry_batch(book_id: UUID, job_id: UUID, db: DbSession, _admin: AdminUser):
+    return ok(await exercise_batch.retry(db, book_id, job_id))
+
 
 @router.get("/exercise-topics", summary="可选练习知识点")
 async def exercise_topics(svc: ContentSvc, _admin: AdminUser, query: str = Query("", max_length=100)):

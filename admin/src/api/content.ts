@@ -124,8 +124,39 @@ export function listResources(kpId: string) {
 
 // ── 习题 ──
 
-export function generateExercises(data: { knowledge_point_id: string; count?: number; exercise_type?: string }) {
-  return unwrap<GeneratedResource[]>(client.post('/admin/content/exercises/generate', data));
+export type ExerciseBook = Pick<Textbook, 'id' | 'title' | 'subject' | 'grade_range'>;
+export interface BookTopic { id: string; title: string; chapter_id: string; chapter: string }
+export interface ExercisePlan {
+  scope: 'book' | 'chapter' | 'point';
+  ids: string[];
+  unit: 'total' | 'chapter' | 'point';
+  count: number;
+  exercise_type: string;
+  difficulty: number;
+}
+export interface ExerciseJob {
+  id: string; total: number; saved: number; state: 'queued' | 'running' | 'failed' | 'done';
+  exercise_type: string; difficulty: number;
+}
+
+export function exerciseBooks() {
+  return unwrap<ExerciseBook[]>(client.get('/admin/content/exercise-books'));
+}
+
+export function bookTopics(id: string) {
+  return unwrap<BookTopic[]>(client.get(books + '/' + id + '/exercise-topics'));
+}
+
+export function exerciseJob(id: string) {
+  return unwrap<ExerciseJob | null>(client.get(books + '/' + id + '/exercise-batch'));
+}
+
+export function generateExercises(id: string, data: ExercisePlan & { request_id: string; expected_total: number }) {
+  return unwrap<ExerciseJob>(client.post(books + '/' + id + '/exercise-batch', data));
+}
+
+export function retryExercises(id: string, jobId: string) {
+  return unwrap<ExerciseJob>(client.post(books + '/' + id + '/exercise-batch/' + jobId + '/retry'));
 }
 
 export function createExercise(data: { knowledge_point_id: string; question: string; exercise_type: string; options?: unknown; answer: string; explanation?: string }) {
