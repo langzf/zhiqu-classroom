@@ -4,7 +4,7 @@ import { Alert, Table, Button, Space, Typography, Tag, Upload, Modal, Form, Inpu
 import { ExperimentOutlined, DeleteOutlined, UploadOutlined, ReloadOutlined, PauseOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { ChapterSelection } from './KnowledgeBatch';
-import { getTextbook, getReview, startReview, listTextbooks, deleteTextbook, contentError, uploadTextbook, triggerParse, type Transfer } from '@/api/content';
+import { getTextbook, getReview, startReview, listTextbooks, deleteTextbook, contentError, uploadTextbook, triggerParse, TEXTBOOK_MAX_MIB, type Transfer } from '@/api/content';
 import type { Textbook, Chapter } from '@zhiqu/shared';
 import { SUBJECT_LABELS, PARSE_STATUS_LABELS, GRADE_OPTIONS, gradeLabel } from '@zhiqu/shared';
 import type { Subject, ParseStatus } from '@zhiqu/shared';
@@ -256,8 +256,12 @@ export default function TextbookList() {
               setFile(undefined);
             }}
               beforeUpload={selected => {
-                if (!/\.(pdf|docx)$/i.test(selected.name) || !selected.size || selected.size > 50 * 1024 * 1024) {
-                  message.error('请选择非空的 PDF 或 DOCX 文件，不超过 50 MB');
+                if (!/\.(pdf|docx)$/i.test(selected.name) || !selected.size) {
+                  message.error('请选择非空的 PDF 或 DOCX 文件');
+                  return Upload.LIST_IGNORE;
+                }
+                if (selected.size > TEXTBOOK_MAX_MIB * 1024 * 1024) {
+                  message.error(`教材超过 ${TEXTBOOK_MAX_MIB} MiB，请分册上传`);
                   return Upload.LIST_IGNORE;
                 }
                 transfer.current = undefined;
@@ -271,8 +275,11 @@ export default function TextbookList() {
               }}>
               <UploadOutlined style={{ fontSize: 26, color: '#1677ff' }} />
               <div>选择文件或拖放到这里</div>
-              <Typography.Text type="secondary">PDF / DOCX · 最大 50 MB</Typography.Text>
+              <Typography.Text type="secondary">PDF / DOCX · 单本最大 {TEXTBOOK_MAX_MIB} MiB</Typography.Text>
             </Upload.Dragger>
+            {file && <Typography.Text type="secondary">
+              {file.size < 1024 * 1024 ? Math.ceil(file.size / 1024) + ' KiB' : (file.size / 1024 / 1024).toFixed(1) + ' MiB'}
+            </Typography.Text>}
           </Form.Item>
           <Form.Item name="title" label="教材名称" rules={[{ required: true, whitespace: true }]}>
             <Input maxLength={200} />

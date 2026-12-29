@@ -23,7 +23,8 @@ export function triggerParse(id: string) {
   return unwrap<Textbook>(client.post(books + '/' + id + '/parse'));
 }
 
-const PART_BYTES = 512 * 1024;
+export const TEXTBOOK_MAX_MIB = 512;
+const MIB = 1024 * 1024;
 
 export interface Transfer {
   id: string;
@@ -32,13 +33,15 @@ export interface Transfer {
 
 export async function uploadTextbook(file: File, fields: { title: string; subject: string; grade_range: string },
   transfer: Transfer, signal: AbortSignal, progress: (percent: number, retrying: boolean) => void) {
+  const partBytes = file.size > 50 * MIB ? 4 * MIB : 512 * 1024;
   const extension = file.name.split('.').pop()!.toLowerCase();
   const percent = () => Math.floor(transfer.received * 100 / file.size);
   while (transfer.received < file.size) {
-    const index = Math.floor(transfer.received / PART_BYTES);
+    const index = Math.floor(transfer.received / partBytes);
     const data = new FormData();
-    data.append('file', file.slice(transfer.received, transfer.received + PART_BYTES), 'chunk');
+    data.append('file', file.slice(transfer.received, transfer.received + partBytes), 'chunk');
     data.append('size', String(file.size));
+    data.append('chunk_bytes', String(partBytes));
     data.append('extension', extension);
     data.append('title', fields.title.trim());
     data.append('subject', fields.subject);
@@ -49,11 +52,11 @@ export async function uploadTextbook(file: File, fields: { title: string; subjec
       try {
         const result = await unwrap<{ received: number; book: Textbook | null }>(
           client.post(books + '/upload/' + transfer.id + '/' + index, data, {
-            timeout: 45000, signal, headers: { 'Content-Type': 'multipart/form-data' },
+            timeout: transfer.received + partBytes >= file.size ? 120000 : 60000, signal, headers: { 'Content-Type': 'multipart/form-data' },
           }));
         if (result.book) return result.book;
         if (result.received === transfer.received || result.received < 0 || result.received >= file.size
-          || result.received % PART_BYTES !== 0) throw new Error('Invalid upload acknowledgement');
+          || result.received % partBytes !== 0) throw new Error('Invalid upload acknowledgement');
         transfer.received = result.received;
         break;
       } catch (error) {

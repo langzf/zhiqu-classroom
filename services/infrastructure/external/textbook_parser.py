@@ -2,6 +2,7 @@
 from collections import Counter
 from dataclasses import dataclass
 from io import BytesIO
+from pathlib import Path
 import re
 from zipfile import BadZipFile, ZipFile
 
@@ -21,7 +22,9 @@ class Section:
     depth: int = 1
 
 
-MAX_BYTES = 50 * 1024 * 1024
+MAX_MIB = 512
+MAX_BYTES = MAX_MIB * 1024 * 1024
+SIZE_ERROR = f"文件为空或超过 {MAX_MIB} MiB"
 MAX_TEXT = 5_000_000
 HEADING = re.compile(r"^第[一二三四五六七八九十百零〇两0-9]+(?:单元|章|课|节|篇|部分)")
 PAGE_LINE = re.compile(r"(.+?)\s*(?:[.·…]{2,}|\s)\s*(\d{1,4})$")
@@ -71,7 +74,8 @@ def _printed_toc(pages):
 
 
 def _pdf(data):
-    with pymupdf.open(stream=data, filetype="pdf") as doc:
+    source = {"filename": str(data)} if isinstance(data, Path) else {"stream": data}
+    with pymupdf.open(filetype="pdf", **source) as doc:
         if doc.needs_pass:
             raise DocumentError("PDF 已加密，请先解除密码保护")
         if not 1 <= len(doc) <= 1000:
@@ -109,12 +113,16 @@ def _pdf(data):
 
 
 def _docx(data):
-    with ZipFile(BytesIO(data)) as archive:
+    source = str(data) if isinstance(data, Path) else BytesIO(data)
+    with ZipFile(source) as archive:
         files = archive.infolist()
-        if (len(files) > 3000 or sum(item.file_size for item in files) > 150 * 1024 * 1024
+        # Allow image-heavy textbooks without expanding the XML budget.
+        non_media = sum(i.file_size for i in files if not i.filename.startswith("word/media/"))
+        if (len(files) > 3000 or non_media > 150 * 1024 * 1024
+                or sum(i.file_size for i in files) > MAX_BYTES + 150 * 1024 * 1024
                 or any(item.flag_bits & 1 for item in files)):
             raise DocumentError("DOCX 已加密或解压后过大，请分册上传")
-    doc = Document(BytesIO(data))
+    doc = Document(source)
     sections = []
     lines = []
     total = 0
@@ -145,13 +153,19 @@ def _docx(data):
     return None, sections
 
 
-def parse_document(data, extension):
-    if not data or len(data) > MAX_BYTES:
-        raise DocumentError("文件为空或超过 50 MB")
+def parse_document(data: bytes | Path, extension):
+    if isinstance(data, Path):
+        size = data.stat().st_size
+        with data.open("rb") as stream:
+            header = stream.read(1024)
+    else:
+        size, header = len(data), data[:1024]
+    if not 0 < size <= MAX_BYTES:
+        raise DocumentError(SIZE_ERROR)
     try:
-        if extension == "pdf" and b"%PDF-" in data[:1024]:
+        if extension == "pdf" and b"%PDF-" in header:
             result = _pdf(data)
-        elif extension == "docx" and data.startswith(b"PK"):
+        elif extension == "docx" and header.startswith(b"PK"):
             result = _docx(data)
         else:
             raise DocumentError("文件内容与 PDF 或 DOCX 格式不符")

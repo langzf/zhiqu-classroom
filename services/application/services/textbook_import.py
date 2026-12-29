@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import noload
 
 from infrastructure.external import minio_client as storage
-from infrastructure.external.textbook_parser import DocumentError, MAX_BYTES, parse_document
+from infrastructure.external.textbook_parser import DocumentError, MAX_BYTES, SIZE_ERROR, parse_document
 from infrastructure.persistence.database import async_session_factory
 from infrastructure.persistence.models import Textbook, Chapter
 from infrastructure.persistence.models.base import generate_uuid7
@@ -39,21 +39,42 @@ async def upload(db, file, title, subject, grade_range):
         raise ValidationError("请输入教材名称")
     if ext not in MIME:
         raise ValidationError("仅支持 PDF 或 DOCX 文件")
-    data = await file.read(MAX_BYTES + 1)
-    return await save_upload(db, UUID(generate_uuid7()), data, ext, title, subject, grade_range)
+    return await save_upload(db, UUID(generate_uuid7()), file.file, file.size, ext, title, subject, grade_range)
 
 
-async def save_upload(db, book_id, data, ext, title, subject, grade_range):
-    if not data or len(data) > MAX_BYTES:
-        raise ValidationError("文件为空或超过 50 MB")
-    if (ext == "pdf" and b"%PDF-" not in data[:1024]) or (ext == "docx" and not data.startswith(b"PK")):
+def _store(key, stream, size, ext):
+    header = stream.read(1024)
+    if (ext == "pdf" and b"%PDF-" not in header) or (ext == "docx" and not header.startswith(b"PK")):
         raise ValidationError("请检查文件格式，内容与扩展名不符")
+    stream.seek(0)
+    storage.get_minio().put_object(storage.get_bucket(), key, stream, size, content_type=MIME[ext],
+                                   num_parallel_uploads=1)
+
+
+def _download(key, path):
+    response = storage.get_minio().get_object(storage.get_bucket(), key)
+    try:
+        with path.open("wb") as out:
+            for chunk in response.stream(1024 * 1024):
+                if out.tell() + len(chunk) > MAX_BYTES:
+                    raise DocumentError(SIZE_ERROR)
+                out.write(chunk)
+    finally:
+        response.close()
+        response.release_conn()
+
+
+async def save_upload(db, book_id, stream, size, ext, title, subject, grade_range):
+    if not size or not 0 < size <= MAX_BYTES:
+        raise ValidationError(SIZE_ERROR)
     key = f"textbooks/{book_id}/source.{ext}"
     book = Textbook(id=book_id, title=title.strip(), subject=subject, grade_range=grade_range,
                     source_file_url=key, parse_status="pending",
-                    metadata_={"bytes": len(data), "import_trace": trace_id_var.get()})
+                    metadata_={"bytes": size, "import_trace": trace_id_var.get()})
     try:
-        await storage.upload_file(key, data, MIME[ext])
+        await asyncio.to_thread(_store, key, stream, size, ext)
+    except ValidationError:
+        raise
     except Exception as exc:
         event("textbook_upload_failed", book_id, exc, stage="storage")
         raise BusinessError("文件存储服务暂不可用，请稍后重试", status_code=502) from None
@@ -68,12 +89,13 @@ async def save_upload(db, book_id, data, ext, title, subject, grade_range):
         except Exception as cleanup:
             event("textbook_cleanup_failed", book_id, cleanup)
         raise BusinessError("教材记录保存失败，请稍后重试", status_code=500) from None
-    event("textbook_uploaded", book_id, size=len(data), extension=ext)
+    event("textbook_uploaded", book_id, size=size, extension=ext)
     return book
 
 
 # One API process per NAS container. Only incomplete transfers live in its private temp directory.
 CHUNK_BYTES = 512 * 1024
+LARGE_CHUNK_BYTES = 4 * 1024 * 1024
 _staging = TemporaryDirectory(prefix="zhiqu-books-")
 _transfer_lock = asyncio.Lock()
 
@@ -81,7 +103,9 @@ _transfer_lock = asyncio.Lock()
 def _stage(path: Path, offset: int, data: bytes, size: int):
     current = path.stat().st_size if path.exists() else 0
     if offset > current:
-        return current, None
+        return current
+    if current > size:
+        raise ConflictError("文件大小已更改，请重新选择教材")
     with path.open("r+b" if current else "w+b") as stream:
         stream.seek(offset)
         if offset < current:
@@ -90,10 +114,7 @@ def _stage(path: Path, offset: int, data: bytes, size: int):
         else:
             stream.write(data)
             current += len(data)
-        if current != size:
-            return current, None
-        stream.seek(0)
-        return current, stream.read()
+        return current
 
 
 def _expire_transfers():
@@ -103,12 +124,15 @@ def _expire_transfers():
             path.unlink(missing_ok=True)
 
 
-async def receive_chunk(db, owner, transfer_id, index, size, data, ext, title, subject, grade_range):
+async def receive_chunk(db, owner, transfer_id, index, size, data, ext, title, subject, grade_range,
+                        chunk_bytes=CHUNK_BYTES):
     book_id = uuid5(NAMESPACE_URL, f"zhiqu:textbook:{owner}:{transfer_id}")
-    offset = index * CHUNK_BYTES
+    if chunk_bytes not in (CHUNK_BYTES, LARGE_CHUNK_BYTES):
+        raise ValidationError("不支持的分片大小")
+    offset = index * chunk_bytes
     if not title.strip() or not 0 < size <= MAX_BYTES or ext not in MIME:
         raise ValidationError("请检查教材名称、文件格式和大小")
-    if offset < 0 or offset >= size or len(data) != min(CHUNK_BYTES, size - offset):
+    if offset < 0 or offset >= size or len(data) != min(chunk_bytes, size - offset):
         raise ValidationError("分片大小不正确，请重新上传")
     path = Path(_staging.name) / f"{book_id}.part"
     async with _transfer_lock:
@@ -119,13 +143,14 @@ async def receive_chunk(db, owner, transfer_id, index, size, data, ext, title, s
                 raise ConflictError("教材已移除，请重新选择文件")
             return size, existing
         try:
-            received, blob = await asyncio.to_thread(_stage, path, offset, data, size)
+            received = await asyncio.to_thread(_stage, path, offset, data, size)
         except OSError as exc:
             event("textbook_upload_failed", book_id, exc, stage="stage", index=index)
             raise BusinessError("暂存教材失败，请稍后继续上传", status_code=503) from None
-        if blob is None:
+        if received != size:
             return received, None
-        book = await save_upload(db, book_id, blob, ext, title, subject, grade_range)
+        with path.open("rb") as stream:
+            book = await save_upload(db, book_id, stream, size, ext, title, subject, grade_range)
         try:
             path.unlink(missing_ok=True)
         except OSError as exc:
@@ -182,10 +207,12 @@ async def process_one():
         ext = key.rsplit(".", 1)[-1].lower()
         if not key.startswith("textbooks/") or ".." in key.split("/") or ext not in MIME:
             raise DocumentError("教材文件地址无效，请重新上传")
-        data = await storage.download_file(key)
-        stage = "extract"
         async with PARSER_SLOT:
-            pages, sections = await asyncio.to_thread(parse_document, data, ext)
+            with TemporaryDirectory(prefix="zhiqu-parse-") as directory:
+                path = Path(directory) / f"source.{ext}"
+                await asyncio.to_thread(_download, key, path)
+                stage = "extract"
+                pages, sections = await asyncio.to_thread(parse_document, path, ext)
         stage = "save"
         async with async_session_factory.begin() as db:
             book = await db.scalar(lock_book(book_id))

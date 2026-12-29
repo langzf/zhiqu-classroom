@@ -2,7 +2,7 @@
 from contextlib import asynccontextmanager
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pymupdf
@@ -17,6 +17,14 @@ from infrastructure.external.textbook_parser import DocumentError, parse_documen
 
 BOOKS = "admin/content/textbooks"
 FORM = {"title": "识字", "subject": "chinese", "grade_range": "grade_1"}
+
+
+@pytest.fixture
+def store(monkeypatch):
+    client = Mock()
+    monkeypatch.setattr(jobs.storage, "get_minio", lambda: client)
+    monkeypatch.setattr(jobs.storage, "get_bucket", lambda: "test")
+    return client
 
 
 def docx_bytes():
@@ -48,23 +56,22 @@ def test_pdf_and_printed_contents():
 
 
 @pytest.mark.asyncio
-async def test_upload_validation_and_storage_outage(api, monkeypatch):
+async def test_upload_validation_and_storage_outage(api, store):
     client, _, actor, _, admin = api
-    store = AsyncMock(side_effect=OSError())
-    monkeypatch.setattr(jobs.storage, "upload_file", store)
+    store.put_object.side_effect = OSError()
     files = {"file": ("book.docx", docx_bytes())}
     assert (await client.post(BOOKS + "/upload", data=FORM, files=files)).status_code == 403
     actor.sub, actor.role = admin, "admin"
     for name, blob in [("bad.exe", b"abc"), ("bad.pdf", b""), ("bad.docx", b"%PDF-invalid")]:
         response = await client.post(BOOKS + "/upload", data=FORM, files={"file": (name, blob)})
         assert response.status_code == 422
-    store.assert_not_awaited()
+    store.put_object.assert_not_called()
     assert (await client.post(BOOKS + "/upload", data=FORM, files=files)).status_code == 502
     assert (await client.get(BOOKS)).json()["data"]["total"] == 0
 
 
 @pytest.mark.asyncio
-async def test_retry_review_and_student_directory(api, monkeypatch):
+async def test_retry_review_and_student_directory(api, monkeypatch, store):
     client, db, actor, student, admin = api
     actor.sub, actor.role = admin, "admin"
 
@@ -75,13 +82,14 @@ async def test_retry_review_and_student_directory(api, monkeypatch):
 
     monkeypatch.setattr(jobs, "async_session_factory", SimpleNamespace(begin=begin))
     blob = docx_bytes()
-    upload = AsyncMock()
-    monkeypatch.setattr(jobs.storage, "upload_file", upload)
-    monkeypatch.setattr(jobs.storage, "download_file", AsyncMock(side_effect=[OSError(), blob]))
+    download = Mock()
+    download.stream.return_value = [blob[:1024], blob[1024:]]
+    store.get_object.side_effect = [OSError(), download]
     response = await client.post(BOOKS + "/upload", data=FORM, files={"file": ("sample.docx", blob)})
     book = response.json()["data"]
     assert book["parse_status"] == "pending"
-    assert upload.await_args.args[:2] == ("textbooks/" + book["id"] + "/source.docx", blob)
+    assert store.put_object.call_args.args[1] == "textbooks/" + book["id"] + "/source.docx"
+    assert store.put_object.call_args.args[3] == len(blob)
     url = BOOKS + "/" + book["id"]
     assert await jobs.process_one()
     failed = (await client.get(url)).json()["data"]
@@ -90,6 +98,7 @@ async def test_retry_review_and_student_directory(api, monkeypatch):
     assert (await client.get(url.replace("admin/", "app/"))).status_code == 404
     assert (await client.post(url + "/parse")).status_code == 200
     assert await jobs.process_one()
+    download.release_conn.assert_called_once()
     assert not await jobs.process_one()
     assert (await client.post(url + "/parse")).status_code == 409
     done = (await client.get(url)).json()["data"]
@@ -121,11 +130,10 @@ async def test_retry_review_and_student_directory(api, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chunk_replay_recovery_and_isolation(api, monkeypatch, tmp_path):
+async def test_chunk_replay_recovery_and_isolation(api, monkeypatch, tmp_path, store):
     client, _, actor, _, admin = api
     monkeypatch.setattr(jobs, "_staging", SimpleNamespace(name=str(tmp_path)))
-    upload = AsyncMock()
-    monkeypatch.setattr(jobs.storage, "upload_file", upload)
+    upload = store.put_object
     head = b"%PDF-" + bytes(jobs.CHUNK_BYTES - 5)
     tail = b"test"
     url = f"{BOOKS}/upload/{uuid4()}/"
@@ -148,10 +156,53 @@ async def test_chunk_replay_recovery_and_isolation(api, monkeypatch, tmp_path):
     actor.sub = admin
     upload.side_effect = OSError()
     assert (await post(1, tail)).status_code == 502
-    upload.side_effect = None
+    saved = []
+    upload.side_effect = lambda bucket, key, stream, size, **kw: saved.append(stream.read(size))
     result = (await post(1, tail)).json()["data"]
     assert result["book"]["parse_status"] == "pending"
     assert result == (await post(1, tail)).json()["data"]
-    assert upload.await_count == 2 and upload.await_args.args[1] == head + tail
+    assert upload.call_count == 2 and saved == [head + tail]
     assert not list(tmp_path.glob("*.part"))
     assert (await client.get(BOOKS)).json()["data"]["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_large_textbook_limits_and_resume(api, store, tmp_path, monkeypatch):
+    client, _, actor, _, admin = api
+    actor.sub, actor.role = admin, "admin"
+    monkeypatch.setattr(jobs, "_staging", SimpleNamespace(name=str(tmp_path)))
+    url = f"{BOOKS}/upload/{uuid4()}/"
+    chunk = jobs.LARGE_CHUNK_BYTES
+    form = dict(FORM, extension="pdf", chunk_bytes=chunk, size=jobs.MAX_BYTES)
+    head = b"%PDF-" + bytes(chunk - 5)
+    files = {"file": ("chunk", head)}
+    for invalid in (dict(size=jobs.MAX_BYTES + 1), dict(chunk_bytes=0), dict(chunk_bytes=chunk * 2)):
+        assert (await client.post(url + "0", data=form | invalid, files=files)).status_code == 422
+    assert (await client.post(url + "0", data=form, files=files)).json()["data"]["received"] == chunk
+    path, = tmp_path.glob("*.part")
+    # Sparse staging file models a resumed upload at the upper boundary.
+    with path.open("r+b") as out:
+        out.truncate(jobs.MAX_BYTES - chunk)
+    last = url + str(jobs.MAX_BYTES // chunk - 1)
+    result = (await client.post(last, data=form, files=files)).json()["data"]
+    assert result["received"] == 512 * 1024 * 1024 and result["book"]["parse_status"] == "pending"
+    assert store.put_object.call_args.args[3] == jobs.MAX_BYTES
+    assert not path.exists()
+    assert (await client.post(last, data=form, files=files)).json()["data"] == result
+    store.put_object.assert_called_once()
+
+
+def test_parser_size_limit_and_download_cleanup(tmp_path, monkeypatch, store):
+    path = tmp_path / "sample.pdf"
+    with path.open("wb") as out:
+        out.truncate(jobs.MAX_BYTES + 1)
+    with pytest.raises(DocumentError, match="512"):
+        parse_document(path, "pdf")
+    monkeypatch.setattr(jobs, "MAX_BYTES", 5)
+    response = store.get_object.return_value
+    response.stream.return_value = [b"%PDF-", b"x"]
+    with pytest.raises(DocumentError):
+        jobs._download("sample.pdf", path)
+    assert path.stat().st_size == 5
+    response.close.assert_called_once()
+    response.release_conn.assert_called_once()

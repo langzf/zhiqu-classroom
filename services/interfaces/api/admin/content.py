@@ -62,15 +62,16 @@ async def upload_part(
     transfer_id: UUID, index: int, db: DbSession, admin: AdminUser, file: UploadFile = File(...),
     size: int = Form(..., gt=0, le=textbook_import.MAX_BYTES),
     extension: Literal["pdf", "docx"] = Form(...),
+    chunk_bytes: int = Form(textbook_import.CHUNK_BYTES),
     title: str = Form(..., min_length=1, max_length=200),
     subject: Subject = Form(...),
     grade_range: str = Form(..., pattern=r"^grade_([1-9]|1[0-2])$"),
 ):
-    data = await file.read(textbook_import.CHUNK_BYTES + 1)
+    data = await file.read(textbook_import.LARGE_CHUNK_BYTES + 1)
     if not data:
         raise ValidationError("未收到教材分片")
     received, book = await textbook_import.receive_chunk(
-        db, admin.sub, transfer_id, index, size, data, extension, title, subject, grade_range,
+        db, admin.sub, transfer_id, index, size, data, extension, title, subject, grade_range, chunk_bytes,
     )
     return ok({"received": received, "book": book_info(book) if book else None})
 
