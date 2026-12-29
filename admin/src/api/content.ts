@@ -165,8 +165,35 @@ export function createExercise(data: { knowledge_point_id: string; question: str
   return unwrap(client.post<ApiResponse<unknown>>('/admin/content/exercises', data));
 }
 
-export function listExercises(params: { knowledge_point_id?: string; exercise_type?: string; page?: number; page_size?: number } = {}) {
-  return unwrap<PaginatedData<GeneratedResource>>(client.get('/admin/content/exercises', { params }));
+export interface ExerciseRow extends GeneratedResource {
+  textbook_id: string;
+  book: string;
+  grade_range: string;
+  subject: string;
+  chapter_id: string;
+  chapter: string;
+  knowledge_point: string;
+}
+
+export interface ExerciseQuery {
+  textbook_id?: string;
+  chapter_id?: string;
+  knowledge_point_id?: string;
+  exercise_type?: string;
+  query?: string;
+  difficulty?: number;
+  since?: string;
+  until?: string;
+  batch_id?: string;
+  order?: 'oldest' | 'newest';
+  page?: number;
+  page_size?: number;
+}
+
+export type ExercisePage = PaginatedData<ExerciseRow> & { type_counts: Record<string, number> };
+
+export function listExercises(params: ExerciseQuery = {}) {
+  return unwrap<ExercisePage>(client.get('/admin/content/exercises', { params }));
 }
 
 export interface ExerciseTopic { id: string; title: string; book: string; grade_range: string }

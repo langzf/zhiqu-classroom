@@ -61,6 +61,10 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 本地回归：在 services 下用 Python 3.11+ 安装 requirements.txt，设置 DATABASE_URL 与 ZQ_TEST_DATABASE_URL 指向同一个**临时** PostgreSQL + pgvector 库，执行 `alembic upgrade head` 和 `python -m pytest -q tests`。不设置后者会跳过数据库集成测试。外部模型、存储、语音和 Trace 使用模拟响应。
 
+## 练习题库
+
+管理员 GET `/api/v1/admin/content/exercises` 按教材、章节、知识点、题型、难度、批次和题干或知识点关键词组合查询。来源从知识点关联到当前教材，排除软删除教材。创建时间范围 `[since, until)` 传带时区的 ISO 时间，排序 `order=newest|oldest`，同一时间按 ID 排序。分页 `total` 包含题型条件，`type_counts` 按其他条件跨页汇总。见[接口测试](tests/test_exercise_library.py)。
+
 ## 批量出题
 
 [后台出题服务](application/services/exercise_batch.py)：管理员通过 GET `/api/v1/admin/content/exercise-books` 和 `/api/v1/admin/content/textbooks/{id}/exercise-topics` 读取目录，同教材下 POST `exercise-batch` 提交范围 book/chapter/point、ids、题型、难度、数量单位 total/chapter/point、count、expected_total 和 request_id。总量模式 1–100 题，按章或知识点每项 1–20 题，单次最多 2000 题。旧单知识点接口保持兼容。

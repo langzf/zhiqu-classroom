@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime
 from uuid import UUID
 from typing import Literal, Optional
 
@@ -217,14 +218,30 @@ async def exercise_topics(svc: ContentSvc, _admin: AdminUser, query: str = Query
     return ok([dict(row) for row in await svc.exercise_topics(query)])
 
 
-@router.get("/exercises", summary="待审核习题资源")
-async def exercises(svc: ContentSvc, _admin: AdminUser, exercise_type: str | None = None,
-                    knowledge_point_id: UUID | None = None,
-                    page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
-    rows, total = await svc.list_resources(resource_type="exercise", exercise_type=exercise_type,
-                                           knowledge_point_id=knowledge_point_id,
-                                           page=page, page_size=page_size)
-    return paged([ExerciseOut.model_validate(row).model_dump() for row in rows], total, page, page_size)
+@router.get("/exercises", summary="练习题库")
+async def exercises(
+    svc: ContentSvc, _admin: AdminUser, exercise_type: str | None = None,
+    textbook_id: UUID | None = None, chapter_id: UUID | None = None, knowledge_point_id: UUID | None = None,
+    difficulty: int | None = Query(None, ge=1, le=5), query: str = Query("", max_length=100),
+    since: datetime | None = None, until: datetime | None = None, batch_id: UUID | None = None,
+    order: Literal["newest", "oldest"] = "newest",
+    page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+):
+    if (since and not since.tzinfo) or (until and not until.tzinfo) or (since and until and since >= until):
+        raise ValidationError("请提供有效的带时区日期范围")
+    rows, total, counts = await svc.exercise_library(
+        page=page, page_size=page_size, exercise_type=exercise_type, textbook_id=textbook_id,
+        chapter_id=chapter_id, knowledge_point_id=knowledge_point_id, difficulty=difficulty,
+        query=query, since=since, until=until, batch_id=batch_id, order=order,
+    )
+    items = [ExerciseOut.model_validate(row[0]).model_dump() | {
+        "textbook_id": row.textbook_id, "book": row.book, "subject": row.subject,
+        "grade_range": row.grade_range, "chapter_id": row.chapter_id, "chapter": row.chapter,
+        "knowledge_point": row.knowledge_point,
+    } for row in rows]
+    result = paged(items, total, page, page_size)
+    result["data"]["type_counts"] = counts
+    return result
 
 
 @router.post("/exercises/generate", summary="AI 生成习题")

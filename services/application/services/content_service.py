@@ -369,34 +369,47 @@ class ContentService:
 
     # ── 生成资源查询 ──────────────────────────────────
 
-    async def list_resources(
-        self,
-        knowledge_point_id: Optional[str] = None,
-        resource_type: Optional[str] = None,
-        page: int = 1,
-        page_size: int = 20,
-        exercise_type: Optional[str] = None,
-    ) -> tuple[list, int]:
-        """查询已生成资源列表"""
-        base = (select(GeneratedResource).join(KnowledgePoint).join(Chapter).join(Textbook)
-                .where(Textbook.deleted_at.is_(None)))
-        if exercise_type:
-            base = base.where(GeneratedResource.content_json["exercise_type"].astext == exercise_type)
-        if knowledge_point_id:
+    async def exercise_library(self, *, page, page_size, exercise_type, textbook_id, chapter_id,
+                               knowledge_point_id, difficulty, query, since, until, batch_id, order):
+        resource = GeneratedResource
+        content = resource.content_json
+        kind = content["exercise_type"].astext
+        base = (select(resource, Textbook.id.label("textbook_id"), Textbook.title.label("book"),
+                       Textbook.grade_range, Textbook.subject, Chapter.id.label("chapter_id"),
+                       Chapter.title.label("chapter"), KnowledgePoint.title.label("knowledge_point"))
+                .select_from(resource)
+                .join(KnowledgePoint, KnowledgePoint.id == resource.knowledge_point_id)
+                .join(Chapter, Chapter.id == KnowledgePoint.chapter_id)
+                .join(Textbook, Textbook.id == Chapter.textbook_id)
+                .where(Textbook.deleted_at.is_(None), resource.resource_type == "exercise"))
+        for column, value in ((Textbook.id, textbook_id), (Chapter.id, chapter_id),
+                              (KnowledgePoint.id, knowledge_point_id)):
+            if value is not None:
+                base = base.where(column == value)
+        if batch_id:
+            base = base.where(content["batch_id"].astext == str(batch_id))
+        if difficulty:
+            base = base.where(content["difficulty"].astext == str(difficulty))
+        if since:
+            base = base.where(resource.created_at >= since)
+        if until:
+            base = base.where(resource.created_at < until)
+        if query.strip():
             base = base.where(
-                GeneratedResource.knowledge_point_id == knowledge_point_id
+                func.coalesce(content["question"].astext, resource.title).icontains(query.strip(), autoescape=True)
+                | KnowledgePoint.title.icontains(query.strip(), autoescape=True)
             )
-        if resource_type:
-            base = base.where(GeneratedResource.resource_type == resource_type)
-        count_stmt = select(func.count()).select_from(base.subquery())
-        total = (await self.db.execute(count_stmt)).scalar() or 0
-        stmt = (
-            base.order_by(GeneratedResource.created_at.desc(), GeneratedResource.id.desc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-        )
-        result = await self.db.execute(stmt)
-        return list(result.scalars().all()), total
+
+        # Facet counts use every matching page and exclude only the active type tab.
+        grouped = base.with_only_columns(kind, func.count(), maintain_column_froms=True).group_by(kind)
+        counts = {key or "unknown": count for key, count in await self.db.execute(grouped)}
+        if exercise_type:
+            base = base.where(kind == exercise_type)
+        total = counts.get(exercise_type, 0) if exercise_type else sum(counts.values())
+        sort = (resource.created_at.asc(), resource.id.asc()) if order == "oldest" else (
+            resource.created_at.desc(), resource.id.desc())
+        rows = await self.db.execute(base.order_by(*sort).offset((page - 1) * page_size).limit(page_size))
+        return rows.all(), total, counts
 
     # ── 上传目录 ──────────────────────────────────────
 

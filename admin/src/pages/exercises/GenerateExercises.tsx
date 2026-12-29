@@ -7,7 +7,7 @@ import {
   type BookTopic, type ExerciseBook, type ExerciseJob, type ExercisePlan,
 } from '@/api/content';
 
-type Props = { open: boolean; close: () => void; refresh: () => void };
+type Props = { open: boolean; close: () => void; refresh: () => void; filterBatch: (id: string) => void };
 const defaults: ExercisePlan = { scope: 'book', ids: [], unit: 'total', count: 5, exercise_types: null, difficulty: 3 };
 const modes = [
   { value: 'auto', label: '按知识点智能选题型' }, { value: 'custom', label: '指定题型' },
@@ -22,7 +22,7 @@ const units = [
   { value: 'total', label: '总题数' }, { value: 'chapter', label: '每章题数' }, { value: 'point', label: '每个知识点题数' },
 ];
 
-export default function GenerateExercises({ open, close, refresh }: Props) {
+export default function GenerateExercises({ open, close, refresh, filterBatch }: Props) {
   const [books, setBooks] = useState<ExerciseBook[]>([]);
   const [book, setBook] = useState<string>();
   const lastBook = useRef<string>();
@@ -136,6 +136,7 @@ export default function GenerateExercises({ open, close, refresh }: Props) {
         {typeOptions.map(({ value, label }) => job.type_counts?.[value]
           ? <Typography.Text type="secondary" key={value}>{label} {job.type_counts[value]}</Typography.Text>
           : null)}
+        {job.saved > 0 && <Button type="link" onClick={() => filterBatch(job.id)}>查看本批题目</Button>}
         {job.state === 'failed' && <Button icon={<ReloadOutlined />} loading={sending}
           onClick={() => submit(true)}>继续生成剩余题目</Button>}
         {error && <Typography.Text type="danger">{error}</Typography.Text>}
