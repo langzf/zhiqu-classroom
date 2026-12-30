@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 import re
+from threading import RLock
 from zipfile import BadZipFile, ZipFile
 
 import pymupdf
@@ -20,8 +21,11 @@ class Section:
     title: str
     text: str
     depth: int = 1
+    page_span: tuple[int, int] | None = None
 
 
+# PyMuPDF is shared by the import worker and on-demand page rendering.
+PDF_LOCK = RLock()
 MAX_MIB = 512
 MAX_BYTES = MAX_MIB * 1024 * 1024
 SIZE_ERROR = f"文件为空或超过 {MAX_MIB} MiB"
@@ -105,7 +109,7 @@ def _printed_toc(pages):
     return entries if len(entries) >= 2 else []
 
 
-def _pdf(data):
+def _pdf(data, allow_scans=False):
     source = {"filename": str(data)} if isinstance(data, Path) else {"stream": data}
     with pymupdf.open(filetype="pdf", **source) as doc:
         if doc.needs_pass:
@@ -120,7 +124,7 @@ def _pdf(data):
             if total > MAX_TEXT:
                 raise DocumentError("教材文本过长，请分册上传")
             pages.append(text)
-        if not any(re.search(r"[^\W\d_]", p) for p in pages):
+        if not allow_scans and not any(re.search(r"[^\W\d_]", p) for p in pages):
             raise DocumentError("未识别到可用文字，请先对扫描版 PDF 做 OCR")
         entries = []
         for depth, title, page in doc.get_toc():
@@ -140,7 +144,7 @@ def _pdf(data):
         sections = []
         for j, (title, first, depth) in enumerate(entries):
             stop = entries[j + 1][1] if j + 1 < len(entries) else len(pages)
-            sections.append(Section(title[:200], "\n".join(pages[first:stop]).strip(), depth))
+            sections.append(Section(title[:200], "\n".join(pages[first:stop]).strip(), depth, (first + 1, max(first + 1, stop))))
         return len(pages), sections
 
 
@@ -185,7 +189,7 @@ def _docx(data):
     return None, sections
 
 
-def parse_document(data: bytes | Path, extension):
+def parse_document(data: bytes | Path, extension, *, allow_scans=False):
     if isinstance(data, Path):
         size = data.stat().st_size
         with data.open("rb") as stream:
@@ -196,7 +200,8 @@ def parse_document(data: bytes | Path, extension):
         raise DocumentError(SIZE_ERROR)
     try:
         if extension == "pdf" and b"%PDF-" in header:
-            result = _pdf(data)
+            with PDF_LOCK:
+                result = _pdf(data, allow_scans)
         elif extension == "docx" and header.startswith(b"PK"):
             result = _docx(data)
         else:

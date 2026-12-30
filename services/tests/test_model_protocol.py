@@ -284,3 +284,39 @@ async def test_response_failed_event(upstream):
         assert len(requests) == 1
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["responses", "chat_completions"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_image_format_and_no_silent_downgrade(protocol, stream, upstream):
+    requests, replies = upstream
+    options = dict(api_protocol=protocol, stream_enabled=stream)
+    client = LLMClient.from_config(config(**options))
+    images = (b"\xff\xd8\xfftest",)
+    try:
+        with pytest.raises(ValueError):
+            await client.chat("sample", images=images)
+        assert not requests
+    finally:
+        await client.close()
+    client = LLMClient.from_config(config(**options, capabilities=["chat", "vision"]))
+    if protocol == "responses":
+        body = [{"type": "response.output_text.delta", "delta": "ok"},
+                {"type": "response.completed", "response": completed()}] if stream else completed()
+    else:
+        body = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    replies.append(response(body))
+    try:
+        await client.chat("sample", images=images, system_prompt="test")
+        payload = requests[0][1]
+        text, image = payload["input" if protocol == "responses" else "messages"][-1]["content"]
+        assert text["text"] == "sample"
+        if protocol == "responses":
+            assert image["type"] == "input_image"
+            assert image["image_url"].startswith("data:image/jpeg;base64,")
+        else:
+            assert image["type"] == "image_url"
+            assert image["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    finally:
+        await client.close()

@@ -8,9 +8,9 @@ from datetime import datetime
 from uuid import UUID
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Body, File, Form, Query, UploadFile
+from fastapi import Response, APIRouter, Body, File, Form, Query, UploadFile
 
-from application.services import textbook_import, knowledge_review, exercise_batch
+from application.services import textbook_vision, textbook_import, knowledge_review, exercise_batch
 from shared.tutor_context import Subject
 
 from shared.response import ok, paged
@@ -153,6 +153,15 @@ async def review_status(textbook_id: UUID, svc: ContentSvc, _admin: AdminUser):
 async def correct_point(point_id: UUID, body: PointDraft, svc: ContentSvc, _admin: AdminUser):
     point = await svc.correct_point(point_id, body)
     return ok(KnowledgePointOut.model_validate(point).model_dump())
+
+
+@router.get("/chapters/{chapter_id}/pages/{page}", summary="查看章节对应的 PDF 原页")
+async def chapter_page(chapter_id: UUID, page: int, db: DbSession, _admin: AdminUser):
+    ref = (await textbook_vision.sources(db, [chapter_id]))[chapter_id]
+    if not ref or page not in await textbook_vision.read(ref):
+        raise ValidationError("来源页不属于当前章节")
+    rendered = await textbook_vision.read(ref, [page])
+    return Response(rendered[page][1], media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/chapters/{chapter_id}/suggestions", summary="预览知识点候选，不自动入库")

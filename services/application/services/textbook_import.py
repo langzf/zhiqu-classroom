@@ -212,7 +212,7 @@ async def process_one():
                 path = Path(directory) / f"source.{ext}"
                 await asyncio.to_thread(_download, key, path)
                 stage = "extract"
-                pages, sections = await asyncio.to_thread(parse_document, path, ext)
+                pages, sections = await asyncio.to_thread(parse_document, path, ext, allow_scans=True)
         stage = "save"
         async with async_session_factory.begin() as db:
             book = await db.scalar(lock_book(book_id))
@@ -221,15 +221,19 @@ async def process_one():
             if await db.scalar(select(Chapter.id).where(Chapter.textbook_id == book_id).limit(1)):
                 raise DocumentError("教材已有章节，已停止导入以保护原有内容")
             parents = []
+            page_spans = {}
             for order, section in enumerate(sections):
                 parents = parents[:section.depth - 1]
                 chapter = Chapter(id=UUID(generate_uuid7()), textbook_id=book_id,
                                   parent_id=parents[-1] if parents else None, depth=len(parents) + 1,
                                   sort_order=order, title=section.title, content_text=section.text)
+                if section.page_span:
+                    page_spans[str(chapter.id)] = list(section.page_span)
                 db.add(chapter)
                 parents.append(chapter.id)
             book.parse_status = "completed"
-            book.metadata_ = {**book.metadata_, "page_count": pages, "chapter_count": len(sections)}
+            book.metadata_ = {**book.metadata_, "page_count": pages, "chapter_count": len(sections),
+                              "page_spans": page_spans}
         event("textbook_parse_completed", book_id, pages=pages, chapters=len(sections))
     except Exception as exc:
         event("textbook_parse_failed", book_id, exc, stage=stage)

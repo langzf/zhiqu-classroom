@@ -3,7 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { Descriptions, Button, Spin, Tree, Typography, Tag, Card, Space, Empty, Collapse, message, Modal, Form, Input, InputNumber, Popconfirm } from 'antd';
 import { ArrowLeftOutlined, ReloadOutlined, PlusOutlined, ExperimentOutlined } from '@ant-design/icons';
 import KnowledgeBatch, { chapterLabels } from './KnowledgeBatch';
-import { type KnowledgeReview, updateKnowledgePoint, getTextbook, listKnowledgePoints, triggerParse, suggestPoints, createKnowledgePoint, contentError, type PointDraft } from '@/api/content';
+import { chapterPage, type KnowledgeReview, updateKnowledgePoint, getTextbook, listKnowledgePoints, triggerParse, suggestPoints, createKnowledgePoint, contentError, type PointDraft } from '@/api/content';
 import type { Textbook, Chapter, KnowledgePoint } from '@zhiqu/shared';
 import { SUBJECT_LABELS, PARSE_STATUS_LABELS, formatDate, gradeLabel } from '@zhiqu/shared';
 import type { Subject, ParseStatus } from '@zhiqu/shared';
@@ -39,6 +39,42 @@ function chaptersToTree(chapters: Chapter[], review: KnowledgeReview | null): Da
     }
   }
   return roots;
+}
+
+function PageSource({ chapterId, tags }: { chapterId: string; tags?: KnowledgePoint['tags'] }) {
+  const page = tags?.source_page;
+  const [open, setOpen] = useState(false);
+  const [url, setUrl] = useState('');
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!open || typeof page !== 'number') return;
+    const controller = new AbortController();
+    let objectUrl = '';
+    setFailed(false);
+    setUrl('');
+    chapterPage(chapterId, page, controller.signal).then(blob => {
+      if (!controller.signal.aborted) {
+        objectUrl = URL.createObjectURL(blob);
+        setUrl(objectUrl);
+      }
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [chapterId, open, page]);
+  if (typeof page !== 'number') return null;
+  return <>
+    <Button type="link" size="small" onClick={() => setOpen(true)}>查看原页 · PDF 第 {page} 页</Button>
+    <Modal open={open} title={`教材原页 · PDF 第 ${page} 页`} width={840} footer={null}
+      onCancel={() => setOpen(false)} destroyOnClose>
+      {typeof tags?.evidence === 'string' && <p style={{ marginBottom: 12 }}>
+        {tags.evidence_type === 'visual' ? '图示依据' : '原文依据'}：{tags.evidence}
+      </p>}
+      {failed ? <Empty description="原页加载失败，请检查 PDF 原件" /> : url
+        ? <img style={{ width: '100%', display: 'block' }} src={url} alt={`教材第 ${page} 页`} /> : <Spin />}
+    </Modal>
+  </>;
 }
 
 export default function TextbookDetail() {
@@ -117,7 +153,8 @@ export default function TextbookDetail() {
 
   function edit(index: number) {
     setEditing(index);
-    form.setFieldsValue(drafts[index] ?? { title: '', description: '', difficulty: 3 });
+    const { title, description, difficulty } = drafts[index] ?? { title: '', description: '', difficulty: 3 };
+    form.setFieldsValue({ title, description, difficulty });
   }
 
   async function save(values: PointDraft) {
@@ -126,7 +163,7 @@ export default function TextbookDetail() {
     try {
       const point = typeof editing === 'string'
         ? await updateKnowledgePoint(editing, values)
-        : await createKnowledgePoint(selectedChapter, values);
+        : await createKnowledgePoint(selectedChapter, { ...values, tags: drafts[editing ?? -1]?.tags });
       setKnowledgePoints(rows => typeof editing === 'string'
         ? rows.map(row => row.id === point.id ? point : row) : [...rows, point]);
       setRevision(n => n + 1);
@@ -217,7 +254,7 @@ export default function TextbookDetail() {
           {selectedChapter && !kpLoading && (
             <Space wrap style={{ marginBottom: 16 }}>
               <Button icon={<PlusOutlined />} onClick={() => edit(-1)}>添加知识点</Button>
-              <Popconfirm title="将本章文字发送给已绑定的提取模型？" onConfirm={extract}>
+              <Popconfirm title="发送本章内容给提取模型？视觉模型将同时接收 PDF 原页。" onConfirm={extract}>
                 <Button icon={<ExperimentOutlined />} loading={extracting} disabled={chapterStatus === 'running' || chapterStatus === 'pending'}>提取候选</Button>
               </Popconfirm>
             </Space>
@@ -225,6 +262,7 @@ export default function TextbookDetail() {
           {drafts.map((draft, index) => (
             <div key={index} style={{ marginBottom: 8 }}>
               <Tag>待确认</Tag>{draft.title}
+              {selectedChapter && <PageSource chapterId={selectedChapter} tags={draft.tags} />}
               <Button type="link" onClick={() => edit(index)}>审核</Button>
               <Button type="text" onClick={() => setDrafts(rows => rows.filter((_, i) => i !== index))}>忽略</Button>
             </div>
@@ -261,9 +299,10 @@ export default function TextbookDetail() {
                 children: (
                   <div>
                     <Text>{kp.description || '暂无描述'}</Text>
+                    <PageSource chapterId={kp.chapter_id} tags={kp.tags} />
                     {kp.tags && Object.keys(kp.tags).length > 0 && (
                       <div style={{ marginTop: 8 }}>
-                        {Object.entries(kp.tags).map(([k, v]) => (
+                        {Object.entries(kp.tags).filter(([k]) => !['source_page', 'evidence', 'evidence_type'].includes(k)).map(([k, v]) => (
                           <Tag key={k}>{`${k}: ${v}`}</Tag>
                         ))}
                       </div>

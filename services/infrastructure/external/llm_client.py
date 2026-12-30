@@ -22,6 +22,7 @@ infrastructure.external.llm_client — 统一 LLM 调用层
 from __future__ import annotations
 
 import asyncio
+import base64
 import time
 from dataclasses import dataclass
 from typing import AsyncIterator, Awaitable, Callable, Optional
@@ -157,6 +158,7 @@ class LLMClient:
         max_retries: int = 2,
         api_protocol: str = "chat_completions",
         stream_enabled: bool = True,
+        vision: bool = False,
     ) -> None:
         import httpx
 
@@ -166,6 +168,7 @@ class LLMClient:
             raise ValueError("Unsupported API protocol")
         self.api_protocol = api_protocol
         self.stream_enabled = stream_enabled
+        self.vision = vision
         self.max_retries = max_retries
         http_client = httpx.AsyncClient(transport=transport, timeout=timeout)
 
@@ -194,6 +197,7 @@ class LLMClient:
             api_key=config.api_key, base_url=config.base_url, default_model=config.model_name,
             api_protocol=config.api_protocol, stream_enabled=config.stream_enabled,
             timeout=config.timeout_seconds, max_retries=config.max_retries,
+            vision='vision' in getattr(config, 'capabilities', ()),
         )
 
     async def close(self):
@@ -208,17 +212,30 @@ class LLMClient:
             items=items, functions=functions,
         )
 
+    @staticmethod
+    def _image_parts(text, images, responses):
+        if len(images) > 8 or sum(len(data) for data in images) > 12 * 1024 * 1024:
+            raise ValueError("Image input exceeds request budget")
+        parts = [{"type": "input_text" if responses else "text", "text": text}]
+        for data in images:
+            if not data.startswith(b"\xff\xd8\xff"):
+                raise ValueError("Expected a JPEG image")
+            url = "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
+            parts.append({"type": "input_image", "image_url": url, "detail": "high"} if responses else
+                         {"type": "image_url", "image_url": {"url": url, "detail": "high"}})
+        return parts
+
     async def chat(
         self, user_content: str, *, system_prompt=None, history=None, model=None,
         temperature: float = 0.7, max_tokens: int | None = 2048,
-        memory_reader: MemoryReader | None = None,
+        memory_reader: MemoryReader | None = None, images: tuple[bytes, ...] = (),
     ) -> ChatResult:
         # Some Responses gateways only accept streaming, even for synchronous callers.
         result = ChatResult(content="", model_name=model or self.default_model)
         async for chunk in self._run(
             user_content, system_prompt, history, result.model_name, temperature, max_tokens,
             stream=self.api_protocol == "responses" and self.stream_enabled,
-            memory_reader=memory_reader,
+            memory_reader=memory_reader, images=images,
         ):
             result.content += chunk.delta
             if chunk.finish_reason:
@@ -230,15 +247,15 @@ class LLMClient:
     async def chat_stream(
         self, user_content: str, *, system_prompt=None, history=None, model=None,
         temperature: float = 0.7, max_tokens: int | None = 2048,
-        memory_reader: MemoryReader | None = None,
+        memory_reader: MemoryReader | None = None, images: tuple[bytes, ...] = (),
     ) -> AsyncIterator[StreamChunk]:
         async for chunk in self._run(
             user_content, system_prompt, history, model or self.default_model,
-            temperature, max_tokens, stream=self.stream_enabled, memory_reader=memory_reader,
+            temperature, max_tokens, stream=self.stream_enabled, memory_reader=memory_reader, images=images,
         ):
             yield chunk
 
-    async def _run(self, content, prompt, history, model, temperature, max_tokens, stream, memory_reader=None):
+    async def _run(self, content, prompt, history, model, temperature, max_tokens, stream, memory_reader=None, images=()):
         responses = self.api_protocol == "responses"
         path = "/responses" if responses else "/chat/completions"
         messages = self._build_messages(content, None if responses else prompt, history)
@@ -260,6 +277,11 @@ class LLMClient:
 
         started = time.monotonic()
         meta = {"model": model, "protocol": self.api_protocol, "stream": stream}
+        if images:
+            if not self.vision or memory_reader:
+                raise ValueError("Images require a vision model without memory compaction")
+            items[-1]["content"] = self._image_parts(content, images, responses)
+            meta["imageCount"] = len(images)
         emitted = False
         compact = False
         budgeted = isinstance(memory_reader, TurnContext)

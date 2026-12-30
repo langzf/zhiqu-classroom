@@ -194,6 +194,7 @@ export default function GenerateExercises({ open, close, refresh, filterBatch }:
               value={plan.count || null} onChange={v => change({ count: v ?? 0 })} />
           </Form.Item></Col>
         </Row>
+        <Typography.Paragraph type="secondary">视觉模型出题时会同时接收所选知识点对应的 PDF 参考页。</Typography.Paragraph>
         {book && !loading && !topics.length && !error ? <Alert type="warning" message="本教材还没有已入库的知识点" />
           : <Typography.Text type={total > 2000 ? 'danger' : 'secondary'}>
             范围：{chapterCount} 章 · {selected.length} 个知识点 · 共 {selected.length ? total : 0} 题

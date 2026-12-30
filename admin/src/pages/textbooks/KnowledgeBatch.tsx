@@ -86,6 +86,7 @@ export default function KnowledgeBatch({ id, chapters, review, setReview, unsave
       {!busy && !!retry.length && <Button icon={<ReloadOutlined />} loading={sending}
         onClick={() => run(retry.map(c => c.id), true)}>重试未完成章节</Button>}
     </Space>
+    {!busy && !!retry.length && <Typography.Paragraph type="secondary">重试将重新发送未完成章节，视觉模型会接收 PDF 原页。</Typography.Paragraph>}
     {busy && <Progress percent={Math.floor(done * 100 / Math.max(1, total))} status="active" />}
     {(paused || (!busy && reasons.length > 0)) && <Alert type="warning" showIcon
       message={paused ? '连续三章处理失败，任务已暂停' : '部分章节处理失败'}
@@ -111,8 +112,8 @@ export function ChapterSelection({ eligible, unsaved, title, sending, onClose, o
     <Modal title={title ? '批量提取并审核 · ' + title : '批量提取并审核'} open confirmLoading={sending}
       onCancel={() => !sending && onClose()} onOk={() => onStart(selection)}
       okText={`开始处理 ${selection.length} 章`} okButtonProps={{ disabled: !selection.length }}>
-      <p>所选章节正文将发送给已绑定的提取模型，逐章提取和复核。通过后直接入库，学生可见。</p>
-      <p>已排除有知识点的章节{unsaved ? '和当前有未保存候选的章节' : ''}。预计最多调用模型 {(selection.length) * 2} 次，不含重试。</p>
+      <p>所选章节将发送给提取模型。视觉模型会同时接收 PDF 原页，逐组提取和复核。通过后直接入库，学生可见。</p>
+      <p>已排除有知识点的章节{unsaved ? '和当前有未保存候选的章节' : ''}。每章按每组最多 6 页处理，每组最多调用 2 次，不含重试。</p>
       <Checkbox checked={selection.length === eligible.length} indeterminate={!!selection.length && selection.length < eligible.length}
         onChange={e => setSelected(e.target.checked ? eligible.map(c => c.id) : [])}>全选可处理章节（{eligible.length}）</Checkbox>
       <div style={{ maxHeight: 320, overflowY: 'auto', marginTop: 12, display: 'grid', gap: 8 }}>

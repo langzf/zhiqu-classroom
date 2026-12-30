@@ -425,6 +425,7 @@ class ModelConfigService:
         )))
         return ResolvedModel(
             config_id=config.id,
+            capabilities=config.capabilities or [],
             config_revision=sha256(revision.encode()).hexdigest(),
             api_protocol=config.api_protocol,
             stream_enabled=config.stream_enabled,

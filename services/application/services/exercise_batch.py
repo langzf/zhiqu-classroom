@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import noload
 
+from application.services import textbook_vision as vision
 from application.services.exercise_service import ExerciseService
 from application.services.model_config_service import ModelConfigService
 from application.services.textbook_import import event, lock_book
@@ -26,7 +27,7 @@ BATCH_SIZE = 5
 
 def topics(book_id):
     return (
-        select(KnowledgePoint.id, KnowledgePoint.title, KnowledgePoint.description,
+        select(KnowledgePoint.id, KnowledgePoint.title, KnowledgePoint.description, KnowledgePoint.tags,
                Chapter.id.label("chapter_id"), Chapter.title.label("chapter"),
                Textbook.title.label("book"), Textbook.grade_range, Textbook.subject)
         .select_from(KnowledgePoint).join(Chapter).join(Textbook)
@@ -171,10 +172,12 @@ async def _generate(book_id, job):
         config = await _resolve(db)
         if (config.config_revision if config else None) != job["revision"]:
             raise ConflictError("模型绑定已变更")
+        ordered = [by_id[key] for key in ids]
+        images, pages = await vision.exercise_pages(db, config, ordered)
     llm = LLMClient.from_config(config) if config else get_llm_client()
     try:
-        return await ExerciseService.generate_slots(llm, [by_id[key] for key in ids],
-                                                    _types(job), job["difficulty"], _counts(job))
+        return await ExerciseService.generate_slots(llm, ordered, _types(job), job["difficulty"], _counts(job),
+                                                    images=images, pages=pages)
     finally:
         if config:
             await llm.close()

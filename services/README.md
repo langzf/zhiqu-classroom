@@ -17,11 +17,17 @@
 - [管理端接口](interfaces/api/admin/content.py)：管理员以 multipart POST `/api/v1/admin/content/textbooks/upload`，传 file、title、subject、grade_range（grade_1 至 grade_12）。PDF / DOCX 单本最大 512 MiB。单次请求受反向代理限制，大文件使用下方分片接口。以文件流写入 MinIO，再保存 pending 记录。无需新增表或独立队列。
 - 管理端使用同路径追加 `/{transfer_id}/{index}` 的 POST 分片接口。transfer_id 为每次选文件新建的 UUID，index 从 0 开始，chunk_bytes 默认为 512 KiB，超过 50 MiB 的教材管理端传 4194304（4 MiB），同一次传输保持固定片长（末片可更小），附带 size（总字节）、extension、title、subject、grade_range。按 received 确认下一片，收到 book 才代表入库。单进程 API 私有临时目录每 5 分钟清理超过 1 小时的残片；容器重建或过期后客户端根据偏移重新发送。按管理员和上传编号去重，失败排查在 Trace 中搜索包含相同上传编号的请求路径。
 - [后台任务](application/services/textbook_import.py) 随 API 启停，行锁领取任务；超过 5 分钟的 parsing 可重新领取，以 attempt 防止旧任务覆盖。章节和 completed 同一事务提交。失败保留原件，POST `/api/v1/admin/content/textbooks/{id}/parse` 重试。Trace 按 textbookId 和上传或重试的 traceId 查 textbook_parse_failed、stage 和 exceptionType。
-- [本地解析](infrastructure/external/textbook_parser.py)：PDF 优先书签、印刷目录，分栏目录须按印刷页码逐一匹配正文标题，否则按原有目录、标题或页拆分。仅新解析生效，不改已入库章节；纯扫描件需先 OCR。DOCX 读取标题、段落和表格，解压后非媒体部分最多 150 MiB、总量最多 662 MiB，最多 3000 个条目。解析前分块下载到临时文件，容器须为未完成的分片及解析临时文件保留磁盘空间。上传不调用模型。管理员主动请求章节候选才向独立绑定的 knowledge_extract 发送章节标题与至多 10000 字正文；候选不自动入库。回归测试见 [test_textbook_import.py](tests/test_textbook_import.py)，只使用独立测试库。
+- [本地解析](infrastructure/external/textbook_parser.py)：PDF 优先书签、印刷目录，分栏目录须按印刷页码逐一匹配正文标题，否则按原有目录、标题或页拆分。仅新解析生效，不改已入库章节；导入允许纯扫描 PDF。DOCX 读取标题、段落和表格，解压后非媒体部分最多 150 MiB、总量最多 662 MiB，最多 3000 个条目。解析前分块下载到临时文件，容器须为未完成的分片及解析临时文件保留磁盘空间。上传不调用模型。管理员请求章节候选才调用独立绑定的 knowledge_extract；候选不自动入库。回归测试见 [test_textbook_import.py](tests/test_textbook_import.py)，只使用独立测试库。
+
+### PDF 图文输入
+
+- [页码和渲染](application/services/textbook_vision.py)：新 PDF 在 metadata.page_spans 保存章节 ID 到物理页码闭区间（从 1 开始）。旧版按页比对正文或重建目录核对标题、正文，保留已有章节 ID。单进程缓存一份临时 PDF，按需渲染长边 1600 像素的 JPEG，不持久化截图。仅管理员可 GET `/api/v1/admin/content/chapters/{id}/pages/{page}`，校验所属章节，禁止缓存。
+- 模型带 vision 标签时，PDF 章节预览、批量提取和复核每组最多 6 页、10000 字，Responses 使用 input_image，Chat Completions 使用 image_url。提取和复核传同一组图；核验页码、原文引文或图示描述，tags 保存 source_page、evidence_type 和 evidence。图示内容由模型审校，不等于程序验证了图像语义。批量每组超时 240 秒，组间续期，整章提交。图片定位、加载、模型错误不自动降级；排查 Trace 的 textbook_page_failed、knowledge_review_failed、model_call_failed。DOCX 和非视觉模型仅传文字。
+- 出题使用 exercise_gen 的能力配置，按知识点来源页取图，同批相同页去重。旧知识点无来源时按标题匹配，未命中参考章节首页；reference_page 只表示出题参考。题干须独立可答。测试见 [test_textbook_vision.py](tests/test_textbook_vision.py)。
 
 ### 整书知识点复核
 
-[批量任务](application/services/knowledge_review.py) 由管理员显式 POST `/api/v1/admin/content/textbooks/{id}/knowledge-review`，正文为本书章节 UUID 数组。GET 同路径查询。上传、重启和查看详情不启动新任务。沿用 knowledge_extract 分两次调用：候选提取、按原文复核修订。核验引文、下标、难度和重复标题后写入，通过即学生可见。独立封面、版权、目录等可识别的非教学页标记 skipped，不调用模型；提取返回 [] 标记 empty，省略复核。无正文、超过 10000 字或复核无合格结果转人工；引文匹配不能保证语义完全正确。
+[批量任务](application/services/knowledge_review.py) 由管理员显式 POST `/api/v1/admin/content/textbooks/{id}/knowledge-review`，正文为本书章节 UUID 数组。GET 同路径查询。上传、重启和查看详情不启动新任务。沿用 knowledge_extract 分两次调用：候选提取、按原文复核修订。核验引文、下标、难度和重复标题后写入，通过即学生可见。独立封面、版权、目录等可识别的非教学页标记 skipped，不调用模型；提取返回 [] 标记 empty，省略复核。纯文字模式无正文、超过 10000 字或复核无合格结果转人工；引文匹配不能保证语义完全正确。
 
 - 任务记录保存在教材 metadata.knowledge_review，领取加行锁，模型调用在事务外。已保存任一知识点的章节不补写，确认前再锁章节复查。重复提交返回原进度。单章写入与进度同事务；超 5 分钟可重新领取，旧 attempt 不可提交。中断后模型调用可能重放，不承诺供应商只计费一次。
 - 连续 3 章异常暂停，正常跳过和空数组不计失败。Trace 的 knowledge_review_failed 记录 stage、reason、异常类型和可用的响应结构（类型、字符数、数组长度），不记录模型原文或教材正文。检查配置后显式重试（同路径 ?retry=true）。PATCH `/api/v1/admin/content/knowledge-points/{id}` 订正原记录，标题或说明变化时清除旧向量。测试见 [test_knowledge_review.py](tests/test_knowledge_review.py)。

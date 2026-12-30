@@ -23,7 +23,7 @@ from infrastructure.persistence.models import (
     Textbook,
 )
 from infrastructure.persistence.models.base import generate_uuid7
-from shared.exceptions import NotFoundError, ConflictError, BusinessError
+from shared.exceptions import NotFoundError, ConflictError, BusinessError, ValidationError
 from shared.logging import report_trace_event
 
 logger = structlog.get_logger()
@@ -200,19 +200,25 @@ class ContentService:
 
     async def suggest_points(self, chapter_id):
         """Generate an editable preview only, never publish model output directly."""
-        from application.services.knowledge_review import generate, resolve
+        from application.services import textbook_vision as vision
+        from application.services.knowledge_review import chapter_points, failure_reason, resolve
         from infrastructure.external.llm_client import LLMClient
 
         chapter = await self.get_chapter(chapter_id)
-        if not (chapter.content_text or "").strip():
+        config = await resolve(self.db)
+        ref = (await vision.sources(self.db, [chapter.id]))[chapter.id] if vision.enabled(config) else None
+        if not ref and not (chapter.content_text or "").strip():
             raise BusinessError("本章没有可提取的正文，请选择子章节或手动添加")
-        client = LLMClient.from_config(await resolve(self.db))
+        client = LLMClient.from_config(config)
+        details = {"stage": "read"}
         try:
-            return await generate(client, {"chapter": chapter.title, "text": chapter.content_text[:10000]})
+            source = {"chapter": chapter.title, "text": (chapter.content_text or "")[:10000]}
+            points, _ = await chapter_points(client, source, ref, details, review=False)
+            return points
         except Exception as exc:
             report_trace_event(level="error", message="textbook_suggestions_failed",
-                               meta={"chapterId": str(chapter_id), "exceptionType": type(exc).__name__})
-            raise BusinessError("知识点提取失败，请检查模型配置或手动添加", status_code=502) from None
+                               meta={"chapterId": str(chapter_id), "exceptionType": type(exc).__name__, **details})
+            raise BusinessError(failure_reason(exc, details["stage"]), status_code=502) from None
         finally:
             await client.close()
 
@@ -227,6 +233,12 @@ class ContentService:
             KnowledgePoint.chapter_id == chapter.id, KnowledgePoint.title == data["title"],
         ).limit(1)):
             raise ConflictError("本章已有同名知识点")
+        if "source_page" in (data.get("tags") or {}):
+            from application.services import textbook_vision as vision
+            ref = (await vision.sources(self.db, [chapter.id]))[chapter.id]
+            page = data["tags"]["source_page"]
+            if not ref or type(page) is not int or page not in await vision.read(ref):
+                raise ValidationError("来源页不属于当前章节")
         kp = KnowledgePoint(**data)
         self.db.add(kp)
         await self.db.flush()

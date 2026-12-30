@@ -79,10 +79,17 @@ export function contentError(error: unknown, fallback: string) {
 
 // ── 章节 ──
 
-export type PointDraft = Pick<KnowledgePoint, 'title' | 'difficulty' | 'description'>;
+export type PointDraft = Pick<KnowledgePoint, 'title' | 'difficulty' | 'description'> & Pick<Partial<KnowledgePoint>, 'tags'>;
+
+export async function chapterPage(chapterId: string, page: number, signal: AbortSignal) {
+  const result = await client.get<Blob>('/admin/content/chapters/' + chapterId + '/pages/' + page,
+    { responseType: 'blob', signal });
+  if (result.data.type !== 'image/jpeg') throw new Error('Invalid textbook page');
+  return result.data;
+}
 
 export function suggestPoints(chapterId: string) {
-  return unwrap<PointDraft[]>(client.post('/admin/content/chapters/' + chapterId + '/suggestions'));
+  return unwrap<PointDraft[]>(client.post('/admin/content/chapters/' + chapterId + '/suggestions', undefined, { timeout: 240000 }));
 }
 
 export function createKnowledgePoint(chapterId: string, data: PointDraft) {

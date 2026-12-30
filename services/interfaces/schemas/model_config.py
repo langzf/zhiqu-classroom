@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from interfaces.schemas.base import IdTimestampSchema, OrmBase
+from interfaces.schemas.base import IdTimestampSchema
 
 
 # ── ModelProvider ─────────────────────────────────────
@@ -143,6 +142,7 @@ class ResolvedModel(ChatOptions):
     scene_key: str
     config_id: UUID | None = None
     config_revision: str | None = None
+    capabilities: list[str] = Field(default_factory=list)
     provider_type: str
     model_name: str
     api_key: str = Field(exclude=True)  # 不序列化到响应

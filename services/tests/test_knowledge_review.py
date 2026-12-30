@@ -205,3 +205,31 @@ async def test_bad_responses_are_failures_with_bounded_diagnostics(api, monkeypa
     assert [(x["stage"], x["responseType"]) for x in logs] == [
         ("extract", "invalid_json"), ("extract", "dict"), ("review", "list")]
     assert "private" not in str(logs) and "认识山水" not in str(logs)
+
+
+@pytest.mark.asyncio
+async def test_scanned_pdf_review_saves_page_and_reuses_first_pass_images(api, monkeypatch):
+    client, llm, url, ids = await setup(api, monkeypatch)
+    db = api[1]
+    chapter = await db.get(Chapter, UUID(ids[0]))
+    chapter.content_text = ""
+    book = await db.get(Textbook, chapter.textbook_id)
+    book.source_file_url = f"textbooks/{book.id}/source.pdf"
+    await db.flush()
+    monkeypatch.setattr(review, "resolve", AsyncMock(return_value=SimpleNamespace(
+        config_revision="v1", capabilities=["vision"])))
+
+    async def read(ref, pages=None):
+        return range(1, 8) if pages is None else {n: ("", bytes([n])) for n in pages}
+
+    monkeypatch.setattr(review.vision, "read", read)
+    llm.chat.side_effect = [reply(), reply(dict(DRAFT, page=7)), reply(dict(
+        FINAL, page=7, evidence_type="visual", evidence="右侧插图中有山和水"))]
+    await client.post(url, json=ids[:1])
+    assert await review.process_one()
+    points = (await client.get(f"admin/content/chapters/{ids[0]}/knowledge-points")).json()["data"]
+    assert len(points) == 1 and points[0]["tags"]["source_page"] == 7
+    assert points[0]["tags"]["evidence_type"] == "visual"
+    assert llm.chat.await_args_list[1].kwargs["images"] == llm.chat.await_args_list[2].kwargs["images"]
+    assert (await client.post(url + "?retry=true", json=ids[:1])).json()["data"]["state"] == "done"
+    assert not await review.process_one()
