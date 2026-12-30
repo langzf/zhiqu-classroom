@@ -53,7 +53,7 @@ async def test_legacy_pages_and_batch_review(pdf):
     renew = AsyncMock()
     points, had_drafts = await review.chapter_points(
         llm, {"text": "", "chapter": "test"}, reference(span=[1, 7]), {}, review=True, renew=renew)
-    renew.assert_awaited_once()
+    assert renew.await_count == llm.chat.await_count == 3
     assert had_drafts and len(points) == 1 and points[0].tags["source_page"] == 1
     first, second, third = [call.kwargs for call in llm.chat.await_args_list]
     assert first["images"] == second["images"] and len(first["images"]) == 6

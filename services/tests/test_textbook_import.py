@@ -215,3 +215,44 @@ def test_column_toc_matches_printed_numbers_to_actual_headings():
     assert not _printed_toc([pages[0], pages[1].replace("数学游戏", "缺页\n数学游戏"), *pages[2:]])
     pages[4] = "其他内容\n3"
     assert not _printed_toc(pages)
+
+
+@pytest.mark.asyncio
+async def test_atomic_rebuild_and_protect_concurrent_additions(api, monkeypatch, store):
+    client, db, actor, _, admin = api
+    actor.sub, actor.role = admin, "admin"
+
+    @asynccontextmanager
+    async def begin():
+        async with db.begin_nested():
+            yield db
+
+    monkeypatch.setattr(jobs, "async_session_factory", SimpleNamespace(begin=begin))
+    blob = docx_bytes()
+    download = Mock()
+    download.stream.return_value = [blob]
+    store.get_object.side_effect = [download, OSError(), download, download]
+    result = await client.post(BOOKS + "/upload", data=FORM, files={"file": ("sample.docx", blob)})
+    url = BOOKS + "/" + result.json()["data"]["id"]
+    assert await jobs.process_one()
+    original = (await client.get(url)).json()["data"]
+    assert (await client.post(url + "/reparse")).status_code == 200
+    assert (await client.post(url + "/reparse")).status_code == 409
+    assert await jobs.process_one()
+    failed = (await client.get(url)).json()["data"]
+    assert failed["parse_status"] == "completed" and "保留原目录" in failed["parse_error"]
+    assert failed["chapters"] == original["chapters"]
+    assert (await client.post(url + "/reparse")).status_code == 200
+    assert await jobs.process_one()
+    rebuilt = (await client.get(url)).json()["data"]
+    assert rebuilt["parse_status"] == "completed" and not rebuilt["parse_error"]
+    root, child = rebuilt["chapters"]
+    assert root["id"] != original["chapters"][0]["id"] and child["parent_id"] == root["id"]
+    assert (await client.post(url + "/reparse")).status_code == 200
+    db.add(jobs.KnowledgePoint(chapter_id=child["id"], title="已保存", difficulty=2))
+    await db.flush()
+    assert await jobs.process_one()
+    blocked = (await client.get(url)).json()["data"]
+    assert "已有知识点" in blocked["parse_error"] and blocked["chapters"] == rebuilt["chapters"]
+    assert (await client.post(url + "/reparse")).status_code == 409
+    assert not await jobs.process_one()

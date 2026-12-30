@@ -7,13 +7,13 @@ from time import time
 from uuid import UUID, uuid5, NAMESPACE_URL
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import noload
 
 from infrastructure.external import minio_client as storage
 from infrastructure.external.textbook_parser import DocumentError, MAX_BYTES, SIZE_ERROR, parse_document
 from infrastructure.persistence.database import async_session_factory
-from infrastructure.persistence.models import Textbook, Chapter
+from infrastructure.persistence.models import Textbook, Chapter, KnowledgePoint
 from infrastructure.persistence.models.base import generate_uuid7
 from shared.exceptions import BusinessError, ConflictError, NotFoundError, ValidationError
 from shared.logging import report_trace_event, trace_id_var
@@ -178,6 +178,39 @@ async def retry(db, book_id):
     return book
 
 
+async def _rebuild_blocker(db, book):
+    metadata = book.metadata_ or {}
+    for key in ("knowledge_review", "exercise_batch"):
+        if (metadata.get(key) or {}).get("state") in ("queued", "running", "paused"):
+            return "请先取消或完成教材的后台任务"
+    # Hold chapter locks until commit so FK inserts cannot race the cascade delete.
+    ids = list(await db.scalars(select(Chapter.id).where(Chapter.textbook_id == book.id).with_for_update()))
+    if await db.scalar(select(KnowledgePoint.id).where(KnowledgePoint.chapter_id.in_(ids)).limit(1)):
+        return "教材已有知识点，不能覆盖原目录"
+    if await db.scalar(select(Chapter.id).where(Chapter.parent_id.in_(ids), Chapter.textbook_id != book.id).limit(1)):
+        return "目录存在跨教材关联，不能重新解析"
+    return None
+
+
+async def reparse(db, book_id):
+    book = await db.scalar(lock_book(book_id))
+    if not book:
+        raise NotFoundError("教材")
+    if book.parse_status != "completed":
+        raise ConflictError("仅已完成解析的教材可以重建目录")
+    if book.source_file_url not in {f"textbooks/{book_id}/source.{ext}" for ext in MIME}:
+        raise ConflictError("缺少原始教材文件，请重新上传")
+    blocker = await _rebuild_blocker(db, book)
+    if blocker:
+        raise ConflictError(blocker)
+    book.metadata_ = {**(book.metadata_ or {}), "rebuild": True, "parse_error": None,
+                      "import_trace": trace_id_var.get() or generate_uuid7()}
+    book.parse_status = "pending"
+    await db.commit()
+    event("textbook_reparse_queued", book_id)
+    return book
+
+
 async def _claim(db):
     # Only automatically process uploads created by this pipeline, not arbitrary legacy storage keys.
     stale = datetime.now(timezone.utc) - timedelta(minutes=5)
@@ -218,7 +251,15 @@ async def process_one():
             book = await db.scalar(lock_book(book_id))
             if not book or book.metadata_.get("attempt") != attempt or book.parse_status != "parsing":
                 return True
-            if await db.scalar(select(Chapter.id).where(Chapter.textbook_id == book_id).limit(1)):
+            if not sections:
+                raise DocumentError("未解析到有效章节")
+            if book.metadata_.get("rebuild"):
+                blocker = await _rebuild_blocker(db, book)
+                if blocker:
+                    raise DocumentError(blocker)
+                await db.execute(delete(Chapter).where(Chapter.textbook_id == book_id))
+                book.metadata_ = {k: v for k, v in book.metadata_.items() if k not in ("rebuild", "knowledge_review")}
+            elif await db.scalar(select(Chapter.id).where(Chapter.textbook_id == book_id).limit(1)):
                 raise DocumentError("教材已有章节，已停止导入以保护原有内容")
             parents = []
             page_spans = {}
@@ -244,8 +285,13 @@ async def process_one():
         async with async_session_factory.begin() as db:
             book = await db.scalar(lock_book(book_id))
             if book and book.parse_status == "parsing" and book.metadata_.get("attempt") == attempt:
-                book.parse_status = "failed"
-                book.metadata_ = {**book.metadata_, "parse_error": reason}
+                metadata = dict(book.metadata_)
+                if metadata.pop("rebuild", False):
+                    book.parse_status = "completed"
+                    reason = f"重建失败，已保留原目录：{reason}"
+                else:
+                    book.parse_status = "failed"
+                book.metadata_ = {**metadata, "parse_error": reason}
     finally:
         trace_id_var.reset(token)
     return True

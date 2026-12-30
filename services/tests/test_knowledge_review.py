@@ -233,3 +233,72 @@ async def test_scanned_pdf_review_saves_page_and_reuses_first_pass_images(api, m
     assert llm.chat.await_args_list[1].kwargs["images"] == llm.chat.await_args_list[2].kwargs["images"]
     assert (await client.post(url + "?retry=true", json=ids[:1])).json()["data"]["state"] == "done"
     assert not await review.process_one()
+
+
+@pytest.mark.asyncio
+async def test_pause_during_extract_resume_cancel_and_stale_actions(api, monkeypatch):
+    client, llm, url, ids = await setup(api, monkeypatch)
+    job = (await client.post(url, json=ids[:3])).json()["data"]
+    original = {"job_id": job["job_id"]}
+    llm.chat.side_effect = [reply(DRAFT), reply(FINAL)]
+    assert await review.process_one()
+
+    async def pause(**kwargs):
+        paused = (await client.post(url + "/pause", json=original)).json()["data"]
+        assert paused["pause_reason"] == "manual"
+        return reply(DRAFT)
+
+    llm.chat.side_effect = pause
+    assert await review.process_one()
+    assert not await review.process_one()
+    assert llm.chat.await_count == 3
+    paused = (await client.get(url)).json()["data"]
+    assert paused["state"] == "paused"
+    assert sorted(e["state"] for e in paused["entries"].values()) == ["approved", "idle", "pending", "pending"]
+    resumed = (await client.post(url + "/resume", json=original)).json()["data"]
+    assert resumed["state"] == "queued"
+    assert (await client.post(url + "/cancel", json=original)).status_code == 409
+    async with review.async_session_factory.begin() as db:
+        book, chapter, attempt, _, _ = await review._claim(db)
+    cancelled = (await client.post(url + "/cancel", json={"job_id": resumed["job_id"]})).json()["data"]
+    assert cancelled["state"] == "cancelled"
+    assert sorted(e["state"] for e in cancelled["entries"].values()) == ["approved", "idle", "idle", "idle"]
+    async with review.async_session_factory.begin() as db:
+        assert await review._finish(db, book, chapter, attempt, "approved", [review.PointDraft(**DRAFT)]) == "superseded"
+    assert not await review.process_one()
+    assert (await client.get(f"admin/content/chapters/{chapter}/knowledge-points")).json()["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_resume_after_three_failures(api, monkeypatch):
+    client, llm, url, ids = await setup(api, monkeypatch)
+    await client.post(url, json=ids)
+    llm.chat.side_effect = TimeoutError()
+    for _ in range(3):
+        assert await review.process_one()
+    job = (await client.get(url)).json()["data"]
+    assert job["pause_reason"] == "errors"
+    await client.post(POINTS, json={**DRAFT, "chapter_id": ids[0]})
+    resumed = (await client.post(url + "/resume", json={"job_id": job["job_id"]})).json()["data"]
+    assert sorted(e["state"] for e in resumed["entries"].values()) == ["existing", "pending", "pending", "pending"]
+    llm.chat.side_effect = [reply()] * 3
+    for _ in range(3):
+        assert await review.process_one()
+    assert (await client.get(url)).json()["data"]["state"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_controls_do_not_requeue_or_clear_unselected_failures(api, monkeypatch):
+    client, llm, url, ids = await setup(api, monkeypatch)
+    llm.chat.side_effect = TimeoutError()
+    await client.post(url, json=ids[:1])
+    assert await review.process_one()
+    await client.post(url, json=ids[1:])
+    job = (await client.get(url)).json()["data"]
+    paused = (await client.post(url + "/pause", json={"job_id": job["job_id"]})).json()["data"]
+    assert (await client.post(url + "?retry=true", json=ids)).json()["data"] == paused
+    resumed = (await client.post(url + "/resume", json={"job_id": job["job_id"]})).json()["data"]
+    assert resumed["entries"][ids[0]]["state"] == "failed"
+    cancelled = (await client.post(url + "/cancel", json={"job_id": resumed["job_id"]})).json()["data"]
+    assert cancelled["entries"][ids[0]]["state"] == "failed"
+    assert not await review.process_one()

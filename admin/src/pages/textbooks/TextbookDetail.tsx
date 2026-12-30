@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Descriptions, Button, Spin, Tree, Typography, Tag, Card, Space, Empty, Collapse, message, Modal, Form, Input, InputNumber, Popconfirm } from 'antd';
+import { Descriptions, Button, Spin, Tree, Typography, Tag, Card, Space, Empty, Collapse, message, Modal, Form, Input, InputNumber, Popconfirm, Tooltip } from 'antd';
 import { ArrowLeftOutlined, ReloadOutlined, PlusOutlined, ExperimentOutlined } from '@ant-design/icons';
 import KnowledgeBatch, { chapterLabels } from './KnowledgeBatch';
 import { chapterPage, type KnowledgeReview, updateKnowledgePoint, getTextbook, listKnowledgePoints, triggerParse, suggestPoints, createKnowledgePoint, contentError, type PointDraft } from '@/api/content';
@@ -24,7 +24,7 @@ function chaptersToTree(chapters: Chapter[], review: KnowledgeReview | null): Da
 
   for (const ch of chapters) {
     const status = review?.entries[ch.id]?.state ?? 'idle';
-    const label = chapterLabels[status];
+    const label = review?.state === 'paused' && status === 'pending' ? '待继续' : chapterLabels[status];
     const color = { idle: '', running: 'processing', pending: 'default', manual: 'warning', skipped: 'default', empty: 'default',
       existing: 'default', approved: 'success', failed: 'error' }[status];
     map.set(ch.id, { key: ch.id, title: <Space wrap size={4}><span>{ch.title}</span>
@@ -177,20 +177,29 @@ export default function TextbookDetail() {
     }
   }
 
-  const handleParse = async () => {
+  const handleParse = async (rebuild = false) => {
     if (!id) return;
     try {
-      await triggerParse(id);
+      const pending = await triggerParse(id, rebuild);
+      setTextbook(pending);
+      setReview(null);
+      setSelectedChapter(null);
+      setKnowledgePoints([]);
+      setKpLoading(false);
       message.success('解析任务已提交');
-      fetchDetail();
-    } catch {
-      message.error('触发解析失败');
+      await fetchDetail(true);
+    } catch (error) {
+      message.error(contentError(error, '触发解析失败'));
     }
   };
 
   if (loading) return <Spin size="large" style={{ display: 'block', margin: '100px auto' }} />;
   if (!textbook) return <Empty description="教材不存在" />;
 
+  const rebuildBlocker = !review ? '正在读取任务状态'
+    : ['queued', 'running', 'paused'].includes(review.state) ? '请先完成或取消提取任务'
+    : Object.values(review.entries).some(e => ['approved', 'existing'].includes(e.state)) ? '已有知识点，不能覆盖目录'
+    : drafts.length || extracting || saving ? '请先处理当前章节的候选' : '';
   const treeData = chaptersToTree(chapters, review);
   const selectedChapterObj = chapters.find((c) => c.id === selectedChapter);
 
@@ -201,8 +210,16 @@ export default function TextbookDetail() {
           返回
         </Button>
         <Button icon={<ReloadOutlined />} onClick={() => fetchDetail()}>刷新</Button>
-        {['pending', 'failed'].includes(textbook.parse_status) && (
-          <Button type="primary" onClick={handleParse}>重新解析</Button>
+        {textbook.parse_status === 'failed' && (
+          <Button type="primary" onClick={() => handleParse()}>重新解析</Button>
+        )}
+        {textbook.parse_status === 'completed' && (
+          <Tooltip title={rebuildBlocker}>
+            <span><Popconfirm title="使用原文件重新解析目录？" description="成功后将替换章节和旧任务进度，不会自动提取知识点。"
+              disabled={!!rebuildBlocker} okText="重新解析" cancelText="取消" onConfirm={() => handleParse(true)}>
+              <Button disabled={!!rebuildBlocker}>重新解析</Button>
+            </Popconfirm></span>
+          </Tooltip>
         )}
       </Space>
 
@@ -231,7 +248,7 @@ export default function TextbookDetail() {
           {treeData.length > 0 ? (
             <Tree
               treeData={treeData}
-              disabled={extracting}
+              disabled={extracting || textbook.parse_status !== 'completed'}
               defaultExpandAll
               onSelect={(keys) => {
                 if (keys.length > 0 && keys[0] !== selectedChapter) {
@@ -251,7 +268,7 @@ export default function TextbookDetail() {
           title={selectedChapterObj ? `${selectedChapterObj.title} - 知识点` : '知识点'}
           style={{ flex: 1 }}
         >
-          {selectedChapter && !kpLoading && (
+          {selectedChapter && textbook.parse_status === 'completed' && !kpLoading && (
             <Space wrap style={{ marginBottom: 16 }}>
               <Button icon={<PlusOutlined />} onClick={() => edit(-1)}>添加知识点</Button>
               <Popconfirm title="发送本章内容给提取模型？视觉模型将同时接收 PDF 原页。" onConfirm={extract}>

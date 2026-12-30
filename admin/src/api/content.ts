@@ -19,8 +19,8 @@ export function deleteTextbook(id: string) {
   return client.delete(books + '/' + id);
 }
 
-export function triggerParse(id: string) {
-  return unwrap<Textbook>(client.post(books + '/' + id + '/parse'));
+export function triggerParse(id: string, rebuild = false) {
+  return unwrap<Textbook>(client.post(books + '/' + id + (rebuild ? '/reparse' : '/parse')));
 }
 
 export const TEXTBOOK_MAX_MIB = 512;
@@ -106,8 +106,16 @@ export function updateKnowledgePoint(kpId: string, data: PointDraft) {
 
 export type ChapterReview = 'idle' | 'pending' | 'running' | 'existing' | 'approved' | 'skipped' | 'empty' | 'manual' | 'failed';
 export interface KnowledgeReview {
-  state: 'idle' | 'queued' | 'running' | 'done' | 'paused';
+  state: 'idle' | 'queued' | 'running' | 'done' | 'paused' | 'cancelled';
+  job_id: string;
+  pause_reason: 'manual' | 'errors' | null;
   entries: Record<string, { state: ChapterReview; count?: number; reason?: string }>;
+}
+
+export type ReviewAction = 'pause' | 'resume' | 'cancel';
+
+export function controlReview(id: string, action: ReviewAction, jobId: string) {
+  return unwrap<KnowledgeReview>(client.post(books + '/' + id + '/knowledge-review/' + action, { job_id: jobId }));
 }
 
 export function getReview(id: string) {

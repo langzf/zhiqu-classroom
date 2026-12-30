@@ -17,7 +17,7 @@ from infrastructure.persistence.database import async_session_factory
 from infrastructure.persistence.models import Chapter, KnowledgePoint, Textbook
 from infrastructure.persistence.models.base import generate_uuid7
 from interfaces.schemas.content import PointDraft
-from shared.exceptions import BusinessError, NotFoundError
+from shared.exceptions import BusinessError, ConflictError, NotFoundError
 from shared.logging import trace_id_var
 
 KEY = "knowledge_review"
@@ -132,6 +132,10 @@ async def generate(client, source, candidates=None, *, details=None, rendered=No
     return accepted
 
 
+class Superseded(Exception):
+    """A control action or another worker invalidated the current attempt."""
+
+
 async def chapter_points(client, source, ref, details, *, review, renew=None):
     if ref:
         details["stage"] = "render"
@@ -141,9 +145,7 @@ async def chapter_points(client, source, ref, details, *, review, renew=None):
         groups = [None]
     unique = {}
     had_drafts = False
-    for i, numbers in enumerate(groups):
-        if i and renew:
-            await renew()
+    for numbers in groups:
         rendered = None
         payload = source
         if numbers:
@@ -152,8 +154,12 @@ async def chapter_points(client, source, ref, details, *, review, renew=None):
             payload = {**source, "pages": list(numbers),
                        "text": [{"page": n, "text": text[:10000 // len(numbers)]}
                                 for n, (text, _) in rendered.items()]}
+        if renew:
+            await renew()
         points = await generate(client, payload, details=details, rendered=rendered)
         if points and review:
+            if renew:
+                await renew()
             had_drafts = True
             candidates = [p.model_dump(exclude={"tags"}) | ({"page": p.tags["source_page"]} if rendered else {})
                           for p in points]
@@ -185,7 +191,9 @@ async def overview(db, book):
     state = previous.get("state", "idle")
     if state == "paused" and not any(v["state"] in ("pending", "failed") for v in entries.values()):
         state = "done"
-    return {"state": state, "entries": entries}
+    return {"state": state, "entries": entries,
+            "job_id": previous.get("job_id") or previous.get("trace") or str(book.id),
+            "pause_reason": previous.get("pause_reason", "errors") if state == "paused" else None}
 
 
 async def start(db, book_id, chapter_ids, retry=False):
@@ -193,7 +201,9 @@ async def start(db, book_id, chapter_ids, retry=False):
     if not book or book.parse_status != "completed":
         raise BusinessError("请先完成教材解析")
     previous = await overview(db, book)
-    if previous["state"] in ("queued", "running") or (previous["state"] == "paused" and not retry):
+    if previous["state"] in ("queued", "running") or (
+        previous["state"] == "paused" and (not retry or previous["pause_reason"] == "manual")
+    ):
         return previous
     entries = previous["entries"]
     selected = {str(key) for key in chapter_ids}
@@ -209,12 +219,58 @@ async def start(db, book_id, chapter_ids, retry=False):
             entries[key] = {"state": "pending"}
         elif entry["state"] == "pending":
             entries[key] = {"state": "idle"}
-    job = {"state": "queued", "entries": entries, "trace": trace_id_var.get(),
-           "revision": config.config_revision, "errors": 0}
+    job = {"state": "queued", "job_id": generate_uuid7(), "entries": entries, "trace": trace_id_var.get(),
+           "revision": config.config_revision, "errors": 0, "selected": queued}
     save(book, job)
     await db.flush()
     event("knowledge_review_queued", book_id, chapters=len(queued))
-    return job
+    return await overview(db, book)
+
+
+async def control(db, book_id, action, job_id):
+    book = await db.scalar(lock_book(book_id))
+    if not book or book.parse_status != "completed" or not status(book):
+        raise ConflictError("任务不存在或教材正在解析，请刷新")
+    current = await overview(db, book)
+    if current["job_id"] != job_id:
+        raise ConflictError("任务已变更，请刷新后操作")
+    state = status(book)["state"]
+    entries = current["entries"]
+    selected = set(status(book).get("selected", entries))
+    active = state in ("queued", "running")
+    job = {**status(book), "entries": entries, "errors": 0}
+    job.pop("attempt", None)
+    job.pop("pause_reason", None)
+    if action == "pause" and active:
+        for key, entry in entries.items():
+            if entry["state"] == "running":
+                entries[key] = {"state": "pending"}
+        job.update(state="paused", pause_reason="manual")
+        if not any(e["state"] == "pending" for e in entries.values()):
+            job.update(state="done")
+    elif action == "resume" and state == "paused":
+        # Only auto-pauses retry failures. Manual pauses continue the unfinished selection.
+        eligible = {"pending", "failed"} if current["pause_reason"] == "errors" else {"pending"}
+        pending = [k for k, e in entries.items() if k in selected and e["state"] in eligible]
+        if pending:
+            config = await resolve(db)
+            for key in pending:
+                entries[key] = {"state": "pending"}
+            job.update(state="queued", job_id=generate_uuid7(), trace=trace_id_var.get(),
+                       revision=config.config_revision)
+        else:
+            job.update(state="done")
+    elif action == "cancel" and (active or state == "paused"):
+        for key, entry in entries.items():
+            if key in selected and entry["state"] in ("running", "pending", "failed"):
+                entries[key] = {"state": "idle"}
+        job.update(state="cancelled")
+    else:
+        raise ConflictError("任务状态已变更，请刷新后操作")
+    save(book, job)
+    await db.flush()
+    event("knowledge_review_control", book_id, action=action, state=job["state"], jobId=job_id)
+    return await overview(db, book)
 
 
 async def _claim(db):
@@ -318,13 +374,13 @@ async def process_one():
     try:
         try:
             async with asyncio.timeout(240) as deadline:
-                # Renew only between page groups; a single stalled group must still expire.
+                # Check the lease before each model request, including the second pass.
                 async def renew():
                     async with async_session_factory.begin() as db:
                         book = await db.scalar(lock_book(book_id))
                         job = status(book) if book else None
                         if not job or job.get("attempt") != attempt or job["state"] != "running":
-                            raise BusinessError("任务已变更")
+                            raise Superseded()
                         book.updated_at = datetime.now(timezone.utc)
                     deadline.reschedule(asyncio.get_running_loop().time() + 240)
 
@@ -333,6 +389,8 @@ async def process_one():
             details = {"stage": "save"}
             async with async_session_factory.begin() as db:
                 outcome = await _finish(db, book_id, chapter_id, attempt, outcome, points)
+        except Superseded:
+            event("knowledge_review_superseded", book_id, chapterId=str(chapter_id))
         except Exception as exc:
             reason = failure_reason(exc, details["stage"])
             event("knowledge_review_failed", book_id, exc, chapterId=str(chapter_id), reason=reason, **details)

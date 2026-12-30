@@ -22,7 +22,7 @@
 ### PDF 图文输入
 
 - [页码和渲染](application/services/textbook_vision.py)：新 PDF 在 metadata.page_spans 保存章节 ID 到物理页码闭区间（从 1 开始）。旧版按页比对正文或重建目录核对标题、正文，保留已有章节 ID。单进程缓存一份临时 PDF，按需渲染长边 1600 像素的 JPEG，不持久化截图。仅管理员可 GET `/api/v1/admin/content/chapters/{id}/pages/{page}`，校验所属章节，禁止缓存。
-- 模型带 vision 标签时，PDF 章节预览、批量提取和复核每组最多 6 页、10000 字，Responses 使用 input_image，Chat Completions 使用 image_url。提取和复核传同一组图；核验页码、原文引文或图示描述，tags 保存 source_page、evidence_type 和 evidence。图示内容由模型审校，不等于程序验证了图像语义。批量每组超时 240 秒，组间续期，整章提交。图片定位、加载、模型错误不自动降级；排查 Trace 的 textbook_page_failed、knowledge_review_failed、model_call_failed。DOCX 和非视觉模型仅传文字。
+- 模型带 vision 标签时，PDF 章节预览、批量提取和复核每组最多 6 页、10000 字，Responses 使用 input_image，Chat Completions 使用 image_url。提取和复核传同一组图；核验页码、原文引文或图示描述，tags 保存 source_page、evidence_type 和 evidence。图示内容由模型审校，不等于程序验证了图像语义。批量任务在每次模型请求前核验执行权并续期 240 秒，整章提交。图片定位、加载、模型错误不自动降级；排查 Trace 的 textbook_page_failed、knowledge_review_failed、model_call_failed。DOCX 和非视觉模型仅传文字。
 - 出题使用 exercise_gen 的能力配置，按知识点来源页取图，同批相同页去重。旧知识点无来源时按标题匹配，未命中参考章节首页；reference_page 只表示出题参考。题干须独立可答。测试见 [test_textbook_vision.py](tests/test_textbook_vision.py)。
 
 ### 整书知识点复核
@@ -30,6 +30,8 @@
 [批量任务](application/services/knowledge_review.py) 由管理员显式 POST `/api/v1/admin/content/textbooks/{id}/knowledge-review`，正文为本书章节 UUID 数组。GET 同路径查询。上传、重启和查看详情不启动新任务。沿用 knowledge_extract 分两次调用：候选提取、按原文复核修订。核验引文、下标、难度和重复标题后写入，通过即学生可见。独立封面、版权、目录等可识别的非教学页标记 skipped，不调用模型；提取返回 [] 标记 empty，省略复核。纯文字模式无正文、超过 10000 字或复核无合格结果转人工；引文匹配不能保证语义完全正确。
 
 - 任务记录保存在教材 metadata.knowledge_review，领取加行锁，模型调用在事务外。已保存任一知识点的章节不补写，确认前再锁章节复查。重复提交返回原进度。单章写入与进度同事务；超 5 分钟可重新领取，旧 attempt 不可提交。中断后模型调用可能重放，不承诺供应商只计费一次。
+- POST 同路径追加 `/pause`、`/resume` 或 `/cancel`，传 `{"job_id":"进度接口返回的当前标识"}`。手动暂停使当前 attempt 失效，继续从中断章节重做，自动暂停还会重试所选章节中的失败项。取消只释放本次未完成项。继续后使用新标识，旧页面操作返回 409。
+- POST `/api/v1/admin/content/textbooks/{id}/reparse` 使用原件排队重建，独立于失败重试 /parse。提交和替换时均锁定教材和章节，拒绝已有关联知识点、跨书子章节或未结束任务。原目录和进度在成功时同事务替换；失败仍为 completed 并通过 parse_error 返回原因。不会创建模型任务。
 - 连续 3 章异常暂停，正常跳过和空数组不计失败。Trace 的 knowledge_review_failed 记录 stage、reason、异常类型和可用的响应结构（类型、字符数、数组长度），不记录模型原文或教材正文。检查配置后显式重试（同路径 ?retry=true）。PATCH `/api/v1/admin/content/knowledge-points/{id}` 订正原记录，标题或说明变化时清除旧向量。测试见 [test_knowledge_review.py](tests/test_knowledge_review.py)。
 
 ## 快速启动

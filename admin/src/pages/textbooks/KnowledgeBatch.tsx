@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Checkbox, Modal, Progress, Space, Typography, message } from 'antd';
-import { ExperimentOutlined, ReloadOutlined } from '@ant-design/icons';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Button, Checkbox, Modal, Popconfirm, Progress, Space, Typography, message } from 'antd';
+import { ExperimentOutlined, PauseCircleOutlined, PlayCircleOutlined, ReloadOutlined, StopOutlined } from '@ant-design/icons';
 import type { Chapter } from '@zhiqu/shared';
-import { contentError, getReview, startReview, type KnowledgeReview } from '@/api/content';
+import { contentError, controlReview, type ReviewAction, getReview, startReview, type KnowledgeReview } from '@/api/content';
 
 export const chapterLabels = {
   idle: '', pending: '排队中', running: '审核中', approved: '已入库',
@@ -23,21 +23,25 @@ export default function KnowledgeBatch({ id, chapters, review, setReview, unsave
   const [sending, setSending] = useState(false);
   const [failed, setFailed] = useState(false);
   const busy = review?.state === 'queued' || review?.state === 'running';
+  const sequence = useRef(0);
   const load = useCallback(async () => {
+    const request = ++sequence.current;
     try {
-      setReview(await getReview(id));
+      const next = await getReview(id);
+      if (request !== sequence.current) return;
+      setReview(next);
       setFailed(false);
     } catch {
-      setFailed(true);
+      if (request === sequence.current) setFailed(true);
     }
   }, [id, setReview]);
 
-  useEffect(() => { void load(); }, [load, revision]);
+  useEffect(() => { void load(); return () => { sequence.current++; }; }, [load, revision]);
   useEffect(() => {
-    if (!busy) return;
+    if (!busy || sending) return;
     const timer = setTimeout(() => void load(), failed ? 8000 : 3000);
     return () => clearTimeout(timer);
-  }, [busy, review, load, failed]);
+  }, [busy, review, load, failed, sending]);
 
   if (failed) return <Alert type="warning" message="未能刷新任务进度"
     action={<Button onClick={load}>重试</Button>} />;
@@ -57,11 +61,31 @@ export default function KnowledgeBatch({ id, chapters, review, setReview, unsave
   const existing = entries.filter(e => e.state === 'existing').length;
   const paused = review.state === 'paused';
 
+  const manualPause = review.pause_reason === 'manual';
+  const jobId = review.job_id;
+
+  async function control(action: ReviewAction) {
+    if (sending) return;
+    setSending(true);
+    const request = ++sequence.current;
+    try {
+      const next = await controlReview(id, action, jobId);
+      if (request === sequence.current) setReview(next);
+    } catch (error) {
+      message.error(contentError(error, '操作失败，请刷新任务进度'));
+      await load();
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function run(keys: string[], retryOnly: boolean) {
     if (sending || !keys.length) return;
     setSending(true);
     try {
+      const request = ++sequence.current;
       const next = await startReview(id, keys, retryOnly);
+      if (request !== sequence.current) return;
       setReview(next);
       setChoosing(false);
       message.info(['queued', 'running'].includes(next.state) ? '后台任务执行中' : '没有需要新增的知识点');
@@ -81,16 +105,26 @@ export default function KnowledgeBatch({ id, chapters, review, setReview, unsave
       {!!skipped && <Typography.Text type="secondary">已跳过 {skipped} 个非教学页</Typography.Text>}
       {!!empty && <Typography.Text type="secondary">无知识点 {empty} 章</Typography.Text>}
       {!!failures.length && <Typography.Text type="danger">失败 {failures.length} 章</Typography.Text>}
+      {review.state === 'cancelled' && <Typography.Text type="secondary">任务已取消</Typography.Text>}
+      {busy && <Button icon={<PauseCircleOutlined />} disabled={sending}
+        onClick={() => control('pause')}>暂停</Button>}
+      {paused && <Button type="primary" icon={<PlayCircleOutlined />} disabled={sending || !!unsaved}
+        onClick={() => control('resume')}>继续</Button>}
+      {(busy || paused) && <Popconfirm title="取消本次提取与审核？" description="已入库的知识点会保留，未完成的章节可重新选择。"
+        okText="取消任务" cancelText="返回" onConfirm={() => control('cancel')}>
+        <Button danger icon={<StopOutlined />} disabled={sending}>取消任务</Button>
+      </Popconfirm>}
       {!busy && !paused && !!eligible.length && <Button type="primary" icon={<ExperimentOutlined />}
         disabled={sending} onClick={() => setChoosing(true)}>批量提取并审核</Button>}
-      {!busy && !!retry.length && <Button icon={<ReloadOutlined />} loading={sending}
+      {!busy && !paused && !!retry.length && <Button icon={<ReloadOutlined />} loading={sending}
         onClick={() => run(retry.map(c => c.id), true)}>重试未完成章节</Button>}
     </Space>
-    {!busy && !!retry.length && <Typography.Paragraph type="secondary">重试将重新发送未完成章节，视觉模型会接收 PDF 原页。</Typography.Paragraph>}
-    {busy && <Progress percent={Math.floor(done * 100 / Math.max(1, total))} status="active" />}
+    {!busy && !paused && !!retry.length && <Typography.Paragraph type="secondary">重试将重新发送未完成章节，视觉模型会接收 PDF 原页。</Typography.Paragraph>}
+    {(busy || paused) && <Progress percent={Math.floor(done * 100 / Math.max(1, total))} status={busy ? 'active' : 'normal'} />}
     {(paused || (!busy && reasons.length > 0)) && <Alert type="warning" showIcon
-      message={paused ? '连续三章处理失败，任务已暂停' : '部分章节处理失败'}
-      description={reasons.length ? reasons.join('；') : '可重试未完成章节，已入库的知识点将保留。'} />}
+      message={paused ? (manualPause ? '任务已手动暂停' : '连续三章处理失败，任务已自动暂停') : '部分章节处理失败'}
+      description={[...reasons, paused && (manualPause ? '继续时从未完成的章节开始，已入库内容不重复处理。'
+        : '继续时将重试失败和排队的章节。'), paused && unsaved && '请先处理未保存的候选。'].filter(Boolean).join('；')} />}
     {choosing && <ChapterSelection eligible={eligible} unsaved={!!unsaved}
       sending={sending} onClose={() => setChoosing(false)} onStart={keys => run(keys, false)} />}
   </div>;

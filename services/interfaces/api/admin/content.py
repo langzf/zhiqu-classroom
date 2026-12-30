@@ -126,6 +126,11 @@ async def parse_textbook(textbook_id: UUID, db: DbSession, _admin: AdminUser):
     return ok(book_info(await textbook_import.retry(db, textbook_id)))
 
 
+@router.post("/textbooks/{textbook_id}/reparse", summary="基于原文件重建无知识点教材的章节目录")
+async def reparse_textbook(textbook_id: UUID, db: DbSession, _admin: AdminUser):
+    return ok(book_info(await textbook_import.reparse(db, textbook_id)))
+
+
 # ── 章节 ──────────────────────────────────────────────
 
 @router.get("/textbooks/{textbook_id}/chapters", summary="章节树")
@@ -140,8 +145,14 @@ async def get_chapter_tree(textbook_id: UUID, svc: ContentSvc, _admin: AdminUser
 @router.post("/textbooks/{textbook_id}/knowledge-review", summary="整书提取并自动复核")
 async def start_review(textbook_id: UUID, db: DbSession, _admin: AdminUser,
                        chapter_ids: list[UUID] = Body(..., min_length=1, max_length=1500), retry: bool = False):
-    job = await knowledge_review.start(db, textbook_id, chapter_ids, retry)
-    return ok({"state": job["state"], "entries": job["entries"]})
+    return ok(await knowledge_review.start(db, textbook_id, chapter_ids, retry))
+
+
+@router.post("/textbooks/{textbook_id}/knowledge-review/{action}", summary="暂停、继续或取消整书知识点任务")
+async def control_review(textbook_id: UUID, action: Literal["pause", "resume", "cancel"],
+                         db: DbSession, _admin: AdminUser,
+                         job_id: str = Body(..., embed=True, min_length=1, max_length=128)):
+    return ok(await knowledge_review.control(db, textbook_id, action, job_id))
 
 
 @router.get("/textbooks/{textbook_id}/knowledge-review", summary="整书知识点处理进度")
