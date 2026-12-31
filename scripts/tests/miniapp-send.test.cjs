@@ -92,3 +92,33 @@ test('unloaded conversation cannot submit a stale recorder callback', () => {
   recorder.finish({ tempFilePath: 'stale.mp3' });
   assert.equal(sent.length, 0);
 });
+
+test('point lookup is read-only; first send creates a scoped conversation and follow-up drops step', async t => {
+  const calls = [];
+  t.mock.method(wx, 'request', opts => {
+    if (opts.url.endsWith('/v1/logs/batch')) return;
+    calls.push(opts);
+    const data = opts.url.endsWith('/conversation') ?
+      { id: opts.method === 'GET' ? null : 'topic', title: '学习序数' } : pair;
+    opts.success({statusCode: 200, data: {code: 0, data}});
+  });
+  page = { ...page, closed: false, data: { ...page.data, recording: false, sending: false, id: '', messages: [] } };
+  page.pointUrl = '/app/content/knowledge-points/example/conversation';
+  page.query = '?version=lesson&step=0';
+  await page.lookup();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, 'GET');
+  assert.equal(page.data.pointTitle, '学习序数');
+  await page.quick({currentTarget: {dataset: {text: '举个例子'}}});
+  assert.equal(calls[1].method, 'POST');
+  assert.equal(calls[1].data.restart, false);
+  assert.ok(calls[2].url.endsWith('/topic/messages/sync?version=lesson&step=0'));
+  page.data.input = '换一个';
+  await page.send();
+  assert.ok(calls[3].url.endsWith('/topic/messages/sync'));
+  page.restart();
+  assert.equal(page.data.id, '');
+  await page.onRecordStop({tempFilePath: 'point.mp3'});
+  assert.equal(calls[4].data.restart, true);
+  assert.notEqual(calls[1].data.request_id, calls[4].data.request_id);
+});

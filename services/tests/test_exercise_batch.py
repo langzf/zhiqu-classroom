@@ -79,7 +79,9 @@ async def test_batch_attribution_failure_retry_and_replay(api, monkeypatch):
         items = [dict(slot=s["slot"], question=s["point"], options=["A", "B"], answer="A",
                       explanation="解析", knowledge_point_id=str(uuid4())) for s in reversed(slots)]
         if model.chat.await_count == 3:
-            items[0]["question"] = topics[-7]["title"]
+            # The request shuffles points. Duplicate a question actually committed in batch one.
+            first = json.loads(model.chat.await_args_list[0].kwargs["user_content"])
+            items[0]["question"] = first["slots"][0]["point"]
         if model.chat.await_count == 2:
             items[0]["slot"] = 900
         return SimpleNamespace(content=json.dumps(items), model_name="demo")

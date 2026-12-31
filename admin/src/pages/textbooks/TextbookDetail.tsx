@@ -2,8 +2,10 @@ import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Descriptions, Button, Spin, Tree, Typography, Tag, Card, Space, Empty, Collapse, message, Modal, Form, Input, InputNumber, Popconfirm, Tooltip } from 'antd';
 import { ArrowLeftOutlined, ReloadOutlined, PlusOutlined, ExperimentOutlined } from '@ant-design/icons';
+import PageSource from './PageSource';
+import LessonLibrary from './LessonLibrary';
 import KnowledgeBatch, { chapterLabels } from './KnowledgeBatch';
-import { chapterPage, type KnowledgeReview, updateKnowledgePoint, getTextbook, listKnowledgePoints, triggerParse, suggestPoints, createKnowledgePoint, contentError, type PointDraft } from '@/api/content';
+import { type KnowledgeReview, updateKnowledgePoint, getTextbook, listKnowledgePoints, triggerParse, suggestPoints, createKnowledgePoint, contentError, type PointDraft } from '@/api/content';
 import type { Textbook, Chapter, KnowledgePoint } from '@zhiqu/shared';
 import { SUBJECT_LABELS, PARSE_STATUS_LABELS, formatDate, gradeLabel } from '@zhiqu/shared';
 import type { Subject, ParseStatus } from '@zhiqu/shared';
@@ -41,45 +43,10 @@ function chaptersToTree(chapters: Chapter[], review: KnowledgeReview | null): Da
   return roots;
 }
 
-function PageSource({ chapterId, tags }: { chapterId: string; tags?: KnowledgePoint['tags'] }) {
-  const page = tags?.source_page;
-  const [open, setOpen] = useState(false);
-  const [url, setUrl] = useState('');
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    if (!open || typeof page !== 'number') return;
-    const controller = new AbortController();
-    let objectUrl = '';
-    setFailed(false);
-    setUrl('');
-    chapterPage(chapterId, page, controller.signal).then(blob => {
-      if (!controller.signal.aborted) {
-        objectUrl = URL.createObjectURL(blob);
-        setUrl(objectUrl);
-      }
-    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
-    return () => {
-      controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [chapterId, open, page]);
-  if (typeof page !== 'number') return null;
-  return <>
-    <Button type="link" size="small" onClick={() => setOpen(true)}>查看原页 · PDF 第 {page} 页</Button>
-    <Modal open={open} title={`教材原页 · PDF 第 ${page} 页`} width={840} footer={null}
-      onCancel={() => setOpen(false)} destroyOnClose>
-      {typeof tags?.evidence === 'string' && <p style={{ marginBottom: 12 }}>
-        {tags.evidence_type === 'visual' ? '图示依据' : '原文依据'}：{tags.evidence}
-      </p>}
-      {failed ? <Empty description="原页加载失败，请检查 PDF 原件" /> : url
-        ? <img style={{ width: '100%', display: 'block' }} src={url} alt={`教材第 ${page} 页`} /> : <Spin />}
-    </Modal>
-  </>;
-}
-
 export default function TextbookDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [library, setLibrary] = useState(false);
   const [loading, setLoading] = useState(true);
   const [textbook, setTextbook] = useState<Textbook | null>(null);
   const [chapters, setChapters] = useState<Chapter[]>([]);
@@ -205,11 +172,13 @@ export default function TextbookDetail() {
 
   return (
     <div>
-      <Space style={{ marginBottom: 16 }}>
+      <Space wrap style={{ marginBottom: 16 }}>
         <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/textbooks')}>
           返回
         </Button>
         <Button icon={<ReloadOutlined />} onClick={() => fetchDetail()}>刷新</Button>
+        {textbook.parse_status === 'completed' &&
+          <Button type="primary" onClick={() => setLibrary(true)}>知识点讲解</Button>}
         {textbook.parse_status === 'failed' && (
           <Button type="primary" onClick={() => handleParse()}>重新解析</Button>
         )}
@@ -223,6 +192,7 @@ export default function TextbookDetail() {
         )}
       </Space>
 
+      {library && id && <LessonLibrary book={id} onClose={() => setLibrary(false)} />}
       <Descriptions title={textbook.title} bordered column={2}>
         <Descriptions.Item label="科目">
           {SUBJECT_LABELS[textbook.subject as Subject] || textbook.subject}

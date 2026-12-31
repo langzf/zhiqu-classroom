@@ -206,11 +206,13 @@ class LearningCoreService:
                           explanation=choice.explanation, submitted_at=task.submitted_at)
         return result
 
-    async def list_choices(self, student, page, page_size):
+    async def list_choices(self, student, page, page_size, point_id=None):
         profile = await self.practice_profile(student)
         if not profile:
             return [], 0
         stmt = self._visible_choices(student, profile.grade)
+        if point_id:
+            stmt = stmt.where(ReviewedChoice.knowledge_point_id == str(point_id))
         total = await self.db.scalar(select(func.count()).select_from(stmt.subquery()))
         rows = await self.db.execute(stmt.order_by(LearningTask.created_at.desc(), LearningTask.id.desc())
                                      .offset((page - 1) * page_size).limit(page_size))

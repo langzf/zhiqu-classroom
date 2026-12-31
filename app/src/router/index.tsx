@@ -31,6 +31,8 @@ export const router = createBrowserRouter([
     children: [
       { path: '/textbook/:id', lazy: () => import('@/pages/TextbookDetailPage') },
       { path: '/chapter/:id', lazy: () => import('@/pages/ChapterDetailPage') },
+      { path: '/point/:pointId', lazy: () => import('@/pages/LessonPage') },
+      { path: '/point/:pointId/ask', lazy: () => import('@/pages/ConversationPage') },
       { path: '/conversation/:id', lazy: () => import('@/pages/ConversationPage') },
       { path: '/task/:id', lazy: () => import('@/pages/TaskDetailPage') },
     ],

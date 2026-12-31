@@ -1,0 +1,56 @@
+<view class="page">
+  <view wx:if="{{busy}}" class="empty">加载中...</view>
+  <button wx:elif="{{error}}" bindtap="load">{{error}} · 重试</button>
+  <view wx:elif="{{detail}}">
+    <view class="line header">
+      <view class="name">{{detail.title}}</view>
+      <button size="mini" data-id="{{detail.id}}" bindtap="ask">问 AI</button>
+    </view>
+    <view wx:if="{{detail.lesson}}" class="lesson">
+      <view class="goal">{{detail.lesson.goal}}</view>
+      <view class="tabs">
+        <button wx:for="{{detail.lesson.steps}}" wx:key="title" class="{{index === itemIndex ? 'active' : ''}}"
+          wx:for-index="itemIndex" data-index="{{itemIndex}}" bindtap="move">第 {{itemIndex + 1}} 步</button>
+        <button class="{{!step ? 'active' : ''}}" data-index="{{detail.lesson.steps.length}}" bindtap="move">自测</button>
+      </view>
+      <view class="title">{{step ? step.title : '随堂自测'}}</view>
+      <view wx:if="{{row}}" class="diagram">
+        <text wx:if="{{row.direction === 'left'}}">→</text>
+        <view wx:for="{{cells}}" wx:key="*this" class="cell {{item === row.marked ? 'marked' : ''}}">{{item === row.marked ? '★' : ''}}</view>
+        <text wx:if="{{row.direction === 'right'}}">←</text>
+      </view>
+      <block wx:if="{{step}}">
+        <view>{{step.text}}</view>
+        <button size="mini" bindtap="listen">{{playing ? '停止' : '听讲解'}}</button>
+      </block>
+      <block wx:else>
+        <view>{{detail.lesson.quiz.question}}</view>
+        <button wx:for="{{detail.lesson.quiz.options}}" wx:key="*this" data-index="{{index}}" disabled="{{checking}}" bindtap="check">{{item}}</button>
+        <view wx:if="{{result}}">{{result.correct ? '答对了！' : '再想想：'}}{{result.feedback}}</view>
+        <view class="title">记一记</view>
+        <view>{{detail.lesson.summary}}</view>
+      </block>
+      <view class="nav">
+        <button wx:if="{{index > 0}}" size="mini" data-index="{{index - 1}}" bindtap="move">上一步</button>
+        <button wx:if="{{step}}" class="active" size="mini" data-index="{{index + 1}}" bindtap="move">{{index + 1 === detail.lesson.steps.length ? '做自测' : '下一步'}}</button>
+      </view>
+    </view>
+    <view wx:else class="lesson">{{detail.description || '暂无简介'}}</view>
+    <button wx:if="{{detail.choices}}" bindtap="practice">关联练习 · {{detail.choices}}</button>
+  </view>
+  <block wx:else>
+    <view wx:if="{{!items.length}}" class="empty">暂无内容</view>
+    <view class="line" wx:for="{{items}}" wx:key="id">
+      <view class="name" bindtap="open" data-id="{{item.id}}">
+        <view>{{item.title}}</view>
+        <view wx:if="{{next === 'point'}}" class="hint">{{item.has_lesson ? '看讲解' : '知识点简介'}} ›</view>
+      </view>
+      <button wx:if="{{next === 'point'}}" size="mini" bindtap="ask" data-id="{{item.id}}">问 AI</button>
+      <text wx:else bindtap="open" data-id="{{item.id}}">›</text>
+    </view>
+    <view class="nav" wx:if="{{pages > 1}}">
+      <button wx:if="{{page > 1}}" data-page="{{page - 1}}" bindtap="turn">上一页</button>
+      <button wx:if="{{page < pages}}" data-page="{{page + 1}}" bindtap="turn">下一页</button>
+    </view>
+  </block>
+</view>

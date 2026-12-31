@@ -166,3 +166,9 @@
 .msg-bubble.streaming {
   border-color: #cedafa;
 }
+
+.conversation-page .input-bar button {
+  display: inline-flex; justify-content: center; align-items: center;
+  flex: 0 0 42px; height: 42px; padding: 0;
+}
+.conversation-page .input-bar input { min-width: 0; }

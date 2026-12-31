@@ -8,6 +8,10 @@
 
 知趣课堂是一个面向 K12 学生的智能课后辅导平台。教师上传教材后，系统自动解析知识点，AI 生成练习题并提供辅导对话，帮助学生在课后高效巩固学习。
 
+### 知识点讲解与答疑
+
+[设计与验收](docs/architecture/knowledge-lessons.md) · [管理端批量审核](admin/README.md#知识点讲解) · [学生 H5](app/README.md) · [微信小程序](miniapp/README.md) · [服务端迁移与模型绑定](services/README.md#知识点讲解与直问)。知识点问答与标准讲解独立，可直接提问。
+
 ### MVP 核心功能
 
 | # | 功能 | 说明 |

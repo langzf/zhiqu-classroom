@@ -53,6 +53,7 @@ export async function sendMessageStream(
   onError?: (err: Error) => void,
   requestKey?: string,
   inputSource: 'text' | 'transcript' = 'text',
+  stepQuery = '',
 ): Promise<void> {
   const baseURL = client.defaults.baseURL || '/api/v1';
 
@@ -71,12 +72,13 @@ export async function sendMessageStream(
     if (token) headers.Authorization = `Bearer ${token}`;
     if (requestKey) headers['Idempotency-Key'] = requestKey;
     applyTraceHeaders(headers, createTraceContext());
-    const response = await fetch(`${baseURL}/app/tutor/conversations/${convId}/messages`, {
+    const response = await fetch(`${baseURL}/app/tutor/conversations/${convId}/messages${stepQuery}`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ content, input_source: inputSource }),
     });
 
+    if (response.status === 409 && stepQuery) throw new Error("讲解已更新，请返回重新打开");
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}: ${response.statusText}`);
     }

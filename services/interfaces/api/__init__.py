@@ -2,6 +2,7 @@
 
 from fastapi import FastAPI
 
+from interfaces.api.lessons import router as lesson_router
 from interfaces.api.auth.router import router as auth_router
 from interfaces.api.admin.user import router as admin_user_router
 from interfaces.api.admin.content import router as admin_content_router
@@ -21,6 +22,7 @@ def register_routers(app: FastAPI) -> None:
     """将所有 router 注册到 FastAPI 实例"""
     # 公共
     app.include_router(auth_router)
+    app.include_router(lesson_router)
     # 管理后台
     app.include_router(admin_user_router)
     app.include_router(admin_content_router)

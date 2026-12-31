@@ -1,4 +1,8 @@
-<view class="conversation-page">
+<view class="conversation-page {{pointTitle ? 'point-chat' : ''}}">
+  <view wx:if="{{pointTitle}}" class="topic-header">
+    <text>正在问：{{pointTitle}}</text>
+    <button wx:if="{{id}}" size="mini" bindtap="restart" disabled="{{sending || recording}}">新对话</button>
+  </view>
   <scroll-view class="message-list" scroll-y scroll-into-view="{{scrollIntoView}}" enhanced show-scrollbar="{{false}}">
     <view wx:if="{{messages.length === 0}}" class="empty-state">
       <view class="empty-mark">AI</view>
@@ -48,7 +52,11 @@
     </view>
   </scroll-view>
 
-  <view class="composer-wrap">
+  <button wx:if="{{lookupError}}" bindtap="lookup">{{lookupError}} · 重试</button>
+  <view wx:elif="{{!loadingPoint}}" class="composer-wrap">
+    <view wx:if="{{pointTitle && !input && !sending && !recording}}" class="topic-prompts">
+      <button wx:for="{{prompts}}" wx:key="*this" size="mini" data-text="{{item}}" bindtap="quick">{{item}}</button>
+    </view>
     <view wx:if="{{recording}}" class="voice-status recording">
       <view class="voice-wave"></view>
       <text>正在录音，轻点麦克风发送</text>

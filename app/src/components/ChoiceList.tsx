@@ -48,7 +48,7 @@ function Question({ item, refresh }: { item: Choice; refresh: () => void }) {
   </article>;
 }
 
-export default function ChoiceList() {
+export default function ChoiceList({ pointId }: { pointId?: string }) {
   const [items, setItems] = useState<Choice[]>([]);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
@@ -60,14 +60,14 @@ export default function ChoiceList() {
     let active = true;
     setLoading(true);
     setFailed(false);
-    listChoices(page).then(data => {
+    listChoices(page, pointId).then(data => {
       if (!active) return;
       setItems(data.items);
       setPages(Math.ceil(data.total / data.page_size));
     }).catch(() => { if (active) setFailed(true); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [page, revision]);
+  }, [page, revision, pointId]);
   if (loading) return <Loading />;
   if (failed) return <button className="btn" onClick={refresh}>加载失败，重试</button>;
   if (!items.length && page === 1) return <Empty text="暂无单选练习" />;

@@ -1,89 +1,45 @@
 import { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { listKnowledgePoints, listKpResources } from '@/api/content';
-import type { KnowledgePoint, GeneratedResource } from '@zhiqu/shared';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
+import { ArrowLeft, MessageCircle, ChevronRight } from 'lucide-react';
+import { listKnowledgePoints } from '@/api/content';
+import type { KnowledgePoint } from '@zhiqu/shared';
 import './ChapterDetailPage.css';
 
 export function Component() {
-  const { id } = useParams<{ id: string }>();
+  const { id = '' } = useParams();
   const navigate = useNavigate();
-  const [kps, setKps] = useState<KnowledgePoint[]>([]);
-  const [resources, setResources] = useState<Record<string, GeneratedResource[]>>({});
-  const [expandedKp, setExpandedKp] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-
+  const location = useLocation();
+  const [points, setPoints] = useState<(KnowledgePoint & { has_lesson?: boolean })[]>();
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (!id) return;
-    listKnowledgePoints(id)
-      .then(setKps)
-      .catch(() => navigate(-1))
-      .finally(() => setLoading(false));
-  }, [id, navigate]);
-
-  async function toggleKp(kpId: string) {
-    if (expandedKp === kpId) {
-      setExpandedKp(null);
-      return;
-    }
-    setExpandedKp(kpId);
-    if (!resources[kpId]) {
-      try {
-        const res = await listKpResources(kpId);
-        setResources((prev) => ({ ...prev, [kpId]: res }));
-      } catch {
-        // ignore
-      }
-    }
+    let live = true;
+    listKnowledgePoints(id).then(items => { if (live) setPoints(items); })
+      .catch(() => { if (live) setFailed(true); });
+    return () => { live = false; };
+  }, [id]);
+  const position = 'chapter-' + location.key;
+  useEffect(() => {
+    if (points) window.scrollTo(0, Number(sessionStorage.getItem(position)));
+  }, [points, position]);
+  function open(path: string) {
+    sessionStorage.setItem(position, String(window.scrollY));
+    navigate(path);
   }
-
-  if (loading) {
-    return <div className="loading-center"><div className="spinner" /></div>;
-  }
-
-  return (
-    <div className="chapter-detail-page page">
-      <header className="ch-header">
-        <button className="back-btn" onClick={() => navigate(-1)}>←</button>
-        <h1>知识点列表</h1>
-      </header>
-
-      {kps.length === 0 ? (
-        <div className="empty-state">暂无知识点</div>
-      ) : (
-        <div className="kp-accordion">
-          {kps.map((kp) => (
-            <div key={kp.id} className={`kp-card ${expandedKp === kp.id ? 'expanded' : ''}`}>
-              <div className="kp-header" onClick={() => toggleKp(kp.id)}>
-                <div className="kp-info">
-                  <span className="kp-name">{kp.title}</span>
-                  <span className="kp-meta">难度 {kp.difficulty ?? '-'}</span>
-                </div>
-                <span className="kp-toggle">{expandedKp === kp.id ? '▾' : '▸'}</span>
-              </div>
-              {expandedKp === kp.id && (
-                <div className="kp-body">
-                  {kp.description && <p>{kp.description}</p>}
-                  {!resources[kp.id] ? (
-                    <div className="loading-hint">加载中...</div>
-                  ) : resources[kp.id].length === 0 ? (
-                    <div className="empty-hint">暂无练习资源</div>
-                  ) : (
-                    <ul className="resource-list">
-                      {resources[kp.id].map((r) => (
-                        <li key={r.id} className="resource-item">
-                          <span>{r.resource_type}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  return <main className="chapter-detail-page page">
+    <header className="ch-header">
+      <button aria-label="返回" onClick={() => navigate(-1)}><ArrowLeft size={21} /></button>
+      <h1>知识点</h1>
+    </header>
+    {failed ? <button onClick={() => window.location.reload()}>加载失败，重试</button>
+      : !points ? <div className="spinner" /> : !points.length ? <p>暂无知识点</p> :
+        points.map((point, index) => <div key={point.id} className="point-line">
+          <button className="point-link" onClick={() => open('/point/' + point.id)}>
+            <span>{index + 1}</span>
+            <div>{point.title}<small>{point.has_lesson ? '看讲解' : '知识点简介'} <ChevronRight size={14} /></small></div>
+          </button>
+          <button className="point-ask" onClick={() => open('/point/' + point.id + '/ask')}>
+            <MessageCircle size={17} />问 AI
+          </button>
+        </div>)}
+  </main>;
 }
-
-Component.displayName = 'ChapterDetailPage';

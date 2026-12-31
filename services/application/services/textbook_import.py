@@ -180,7 +180,7 @@ async def retry(db, book_id):
 
 async def _rebuild_blocker(db, book):
     metadata = book.metadata_ or {}
-    for key in ("knowledge_review", "exercise_batch"):
+    for key in ("knowledge_review", "exercise_batch", "lesson_batch"):
         if (metadata.get(key) or {}).get("state") in ("queued", "running", "paused"):
             return "请先取消或完成教材的后台任务"
     # Hold chapter locks until commit so FK inserts cannot race the cascade delete.

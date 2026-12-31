@@ -509,3 +509,10 @@
     transform: rotate(360deg);
   }
 }
+
+.point-chat {height:100vh; min-height:0;}
+.point-chat .message-list {min-height:0; height:0;}
+.topic-header,.topic-prompts {display:flex;align-items:center;gap:14rpx;padding:18rpx 24rpx;background:#fff;}
+.topic-header text {flex:1;font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+.topic-prompts {padding:0 0 16rpx;flex-wrap:wrap;}
+.topic-prompts button,.topic-header button {padding:0 18rpx;margin:0;color:#1555b6;background:#eef5ff;font-size:26rpx;}

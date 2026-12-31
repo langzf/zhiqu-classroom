@@ -84,6 +84,8 @@ class TutorService:
         self.db = db
         self.student_id = student_id  # None only for the admin dependency
         self.is_student = is_student
+        self.lesson_step = None
+        self.lesson_context = ""
 
     def _subject(self, conv):
         if not self.is_student or not available(self.student_id):
@@ -146,6 +148,12 @@ class TutorService:
 
     async def require_active(self, conversation_id: str) -> Conversation:
         conv = await self.get_conversation(conversation_id)
+        self.lesson_context = ""
+        if self.student_id and (self.lesson_step or (conv.context or {}).get("lesson_point")):
+            from application.services.lessons import ground
+            if not self.is_student:
+                raise ForbiddenError()
+            self.lesson_context = await ground(self.db, self.student_id, conv, self.lesson_step)
         if conv.status != "active":
             raise ValidationError(f"会话状态 {conv.status}，无法发送消息")
         return conv
@@ -328,6 +336,8 @@ class TutorService:
         if not self.is_student or not self.student_id:
             return None
 
+        if self.lesson_context:
+            return None
         scope = practice_review.scope_for(content, TutorContext.from_stored(conv.context).get("subject"))
         if scope:
             if not scope.subject:
@@ -348,6 +358,8 @@ class TutorService:
         from application.services.agent_pilot import execute_pilot, pilot_intent
 
         if not self.is_student:
+            return None
+        if self.lesson_context:
             return None
         tool = pilot_intent(content, self.student_id)
         if not tool:
@@ -448,7 +460,7 @@ class TutorService:
         section, meta = "", {}
         if self.is_student:
             section, meta = await teaching_releases.resolve(self.db, self.student_id, conv, content, model)
-        return self._build_system_prompt(conv, content, language, section), meta
+        return self._build_system_prompt(conv, content, language, section + self.lesson_context), meta
 
     def _build_system_prompt(
         self,

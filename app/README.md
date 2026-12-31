@@ -1,5 +1,7 @@
 # App（学生端）
 
+[知识点列表](src/pages/ChapterDetailPage.tsx) 直接点「问 AI」，无需先生成讲解；[讲解页](src/pages/LessonPage.tsx) 按步骤阅读、听讲、自测及查看本人的关联练习。/point/:pointId/ask 复用会话页，首次发送创建会话；年级不匹配时请联系管理员。发布前用手机宽度验证从自测进入问答、返回原步骤、未生成讲解时的直接提问。
+
 「学习 → [教材详情](src/pages/TextbookDetailPage.tsx) → [章节](src/pages/ChapterDetailPage.tsx)」显示已解析教材的目录及管理员确认的知识点。教材详情使用 `/textbook/:id`，章节使用 `/chapter/:id`，不展示模型候选。
 
 「学习 → 单选练习」展示本人已分配的审核题，与教师任务分栏。提交后查看标准答案和解析。接口与评分规则见[后端手册](../services/README.md)。

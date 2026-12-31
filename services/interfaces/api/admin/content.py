@@ -10,7 +10,7 @@ from typing import Literal, Optional
 
 from fastapi import Response, APIRouter, Body, File, Form, Query, UploadFile
 
-from application.services import textbook_vision, textbook_import, knowledge_review, exercise_batch
+from application.services import textbook_vision, textbook_import, knowledge_review, exercise_batch, lesson_batch, lesson_audio
 from shared.tutor_context import Subject
 
 from shared.response import ok, paged
@@ -28,7 +28,8 @@ from interfaces.api.deps import AdminUser, ContentSvc, ExerciseSvc, PromptSvc, D
 
 @asynccontextmanager
 async def import_lifespan(app):
-    workers = [asyncio.create_task(service.run_worker()) for service in (textbook_import, knowledge_review, exercise_batch)]
+    services = (textbook_import, knowledge_review, exercise_batch, lesson_batch, lesson_audio)
+    workers = [asyncio.create_task(service.run_worker()) for service in services]
     try:
         yield
     finally:

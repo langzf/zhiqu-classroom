@@ -21,10 +21,27 @@ export function listKnowledgePoints(chapterId: string) {
   return client.get<ApiResponse<KnowledgePoint[]>>(`/app/content/chapters/${chapterId}/knowledge-points`).then(unwrapList);
 }
 
-/** ── 知识点资源 ── */
-// TODO: 后端尚无 /app/content/knowledge-points/{id}/resources 端点，暂返回空数组
-export function listKpResources(_kpId: string) {
-  return Promise.resolve([]);
+export interface CountRow { count: number; marked: number; direction: 'left' | 'right' }
+export interface PointDetail {
+  id: string; title: string; description?: string; choices: number;
+  lesson: null | {
+    version: string; goal: string; summary: string;
+    steps: { title: string; text: string; row?: CountRow }[];
+    quiz: { question: string; options: string[]; row?: CountRow };
+  };
+}
+const pointUrl = (id: string) => '/app/content/knowledge-points/' + id;
+export const pointLesson = (id: string) =>
+  client.get<ApiResponse<PointDetail>>(pointUrl(id) + '/lesson').then(unwrap);
+export const checkAnswer = (id: string, version: string, selected: number) =>
+  client.post<ApiResponse<{ correct: boolean; feedback: string }>>(
+    pointUrl(id) + '/lesson/' + version + '/check', { selected }).then(unwrap);
+export const lessonAudio = (id: string, version: string, step: number) =>
+  client.get<Blob>(pointUrl(id) + '/lesson/' + version + '/audio/' + step, { responseType: 'blob' }).then(r => r.data);
+export function pointChat(id: string, body?: { request_id: string; restart: boolean }) {
+  return client.request<ApiResponse<{ id: string | null; title: string; message_count: number }>>({
+    url: pointUrl(id) + '/conversation', method: body ? 'post' : 'get', data: body,
+  }).then(unwrap);
 }
 
 /** ── 搜索知识点 ── */

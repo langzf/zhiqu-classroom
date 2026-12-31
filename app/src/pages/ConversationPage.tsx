@@ -1,15 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { getConversation, listMessages, sendMessageStream } from '@/api/tutor';
 import { getVoiceSetting, synthesizeSpeech, transcribeAudio } from '@/api/voice';
 import { createTraceContext, reportTraceLog } from '@/api/trace';
 import type { Conversation, Message } from '@zhiqu/shared';
 import { TutorReply } from '@zhiqu/shared/tutor-reply';
 import { MemorySettings } from '@/components/MemorySettings';
+import { pointChat } from '@/api/content';
+import { Mic, Square, Send, LoaderCircle } from 'lucide-react';
+import './ChapterDetailPage.css';
 import './ConversationPage.css';
 
 export function Component() {
-  const { id } = useParams<{ id: string }>();
+  const { id: routeId, pointId } = useParams();
+  const [id, setId] = useState(routeId);
+  const [pointTitle, setPointTitle] = useState('');
+  const [params] = useSearchParams();
+  const [lookupFailed, setLookupFailed] = useState(false);
+  const restart = useRef(false);
+  const opening = useRef(createTraceContext().traceId);
+  const stepQuery = useRef(pointId && params.has('version') && params.has('step')
+    ? '?' + new URLSearchParams({version: params.get('version')!, step: params.get('step')!,
+      ...(params.has('selected') ? {selected: params.get('selected')!} : {}) }) : '');
   const navigate = useNavigate();
   const [conv, setConv] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -32,9 +44,21 @@ export function Component() {
   const audioUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!id) return;
-    Promise.all([getConversation(id), listMessages(id)])
-      .then(([c, paginated]) => {
+    let live = true;
+    async function load() {
+      const topic = pointId ? await pointChat(pointId) : null;
+      if (!live) return;
+      const id = topic?.id || routeId;
+      setId(id);
+      setPointTitle(topic?.title || '');
+      if (!id) return;
+      const page = Math.max(1, Math.ceil((topic?.message_count || 0) / 100));
+      const [c, paginated] = await Promise.all([getConversation(id), listMessages(id, { page, page_size: 100 })]);
+      if (page > 1 && paginated.items.length < 20) {
+        const earlier = await listMessages(id, { page: page - 1, page_size: 100 });
+        paginated.items = [...earlier.items, ...paginated.items].slice(-100);
+      }
+      if (live) {
         setConv(c);
         if (!Array.isArray(paginated.items)) {
           reportTraceLog('error', 'frontend invalid messages payload', {
@@ -49,10 +73,12 @@ export function Component() {
           });
         }
         setMessages(Array.isArray(paginated.items) ? paginated.items : []);
-      })
-      .catch(() => navigate('/chat', { replace: true }))
-      .finally(() => setLoading(false));
-  }, [id, navigate]);
+      }
+    }
+    load().catch(() => { if (live) setLookupFailed(true); })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [routeId, pointId]);
 
   useEffect(() => {
     getVoiceSetting()
@@ -94,6 +120,7 @@ export function Component() {
       await player.play();
     } catch (err) {
       console.error('play voice failed', err);
+      setSendError('朗读失败，请稍后重试。');
       setSpeakingMessageId(null);
     }
   }
@@ -130,6 +157,7 @@ export function Component() {
           }
         } catch (err) {
           console.error('transcribe voice failed', err);
+          setSendError('语音识别失败，请重新录音或输入文字。');
         } finally {
           setTranscribing(false);
         }
@@ -143,12 +171,29 @@ export function Component() {
     }
   }
 
-  async function handleSend() {
-    if (!id || !input.trim() || sending) return;
-    const text = input.trim();
-    if (pendingSend.current?.id !== id || pendingSend.current.text !== text ||
+  async function handleSend(quick?: string) {
+    const text = (quick || input).trim();
+    if (!text || sending || transcribing || recording) return;
+    if (quick) transcript.current = false;
+    let target = id;
+    if (!target && pointId) {
+      setSending(true);
+      try {
+        const topic = await pointChat(pointId, { request_id: opening.current, restart: restart.current });
+        if (!topic.id) throw new Error();
+        target = topic.id;
+        setId(target);
+      } catch {
+        setSending(false);
+        setInput(text);
+        setSendError('无法打开知识点会话，请确认年级后重试。');
+        return;
+      }
+    }
+    if (!target) return;
+    if (pendingSend.current?.id !== target || pendingSend.current.text !== text ||
         pendingSend.current.transcript !== transcript.current) {
-      pendingSend.current = { id, text, key: createTraceContext().traceId, transcript: transcript.current };
+      pendingSend.current = { id: target, text, key: createTraceContext().traceId, transcript: transcript.current };
     }
     const requestKey = pendingSend.current.key;
     const fromVoice = pendingSend.current.transcript;
@@ -158,9 +203,10 @@ export function Component() {
     setSending(true);
     setStreamingText('');
 
+    const conversationId = target;
     const tempUserMsg: Message = {
       id: `temp-user-${Date.now()}`,
-      conversation_id: id,
+      conversation_id: conversationId,
       role: 'user',
       content: text,
       token_count: null,
@@ -169,17 +215,18 @@ export function Component() {
     setMessages((prev) => [...prev, tempUserMsg]);
 
     await sendMessageStream(
-      id,
+      conversationId,
       text,
       (chunk) => {
         setStreamingText((prev) => prev + chunk);
       },
       (fullText) => {
+        stepQuery.current = '';
         pendingSend.current = null;
         transcript.current = false;
         const aiMsg: Message = {
           id: `ai-${Date.now()}`,
-          conversation_id: id,
+          conversation_id: conversationId,
           role: 'assistant',
           content: fullText,
           token_count: null,
@@ -194,7 +241,7 @@ export function Component() {
         }
       },
       (error) => {
-        setSendError(error.message.startsWith('当前问题和最近对话过长')
+        setSendError(error.message.startsWith('讲解已更新') ? error.message : error.message.startsWith('当前问题和最近对话过长')
           ? '当前问题和最近对话过长，请缩短问题或新建对话。'
           : '消息未发送成功，请稍后重试。');
         setMessages((prev) => prev.filter((m) => m.id !== tempUserMsg.id));
@@ -204,6 +251,7 @@ export function Component() {
       },
       requestKey,
       fromVoice ? 'transcript' : 'text',
+      stepQuery.current,
     );
   }
 
@@ -211,13 +259,24 @@ export function Component() {
     return <div className="loading-center"><div className="spinner" /></div>;
   }
 
+  if (lookupFailed) return <div className="chapter-detail-page">
+    <button onClick={() => navigate(-1)}>返回</button>
+    <p>无法打开对话，请确认年级和教材权限。</p>
+    <button onClick={() => window.location.reload()}>重新加载</button>
+  </div>;
   const safeMessages = Array.isArray(messages) ? messages : [];
 
   return (
     <div className="conversation-page">
       <header className="conv-header">
-        <button className="back-btn" onClick={() => navigate('/chat')}>返回</button>
-        <h1>{conv?.title || '对话'}</h1>
+        <button className="back-btn" onClick={() => pointId ? navigate(-1) : navigate('/chat')}>返回</button>
+        <h1>{pointId ? '正在问：' + pointTitle : conv?.title || '对话'}</h1>
+        {pointId && id && <button disabled={sending || recording || transcribing} onClick={() => {
+          restart.current = true;
+          opening.current = createTraceContext().traceId;
+          setId(undefined); setMessages([]); setSendError(''); setInput(''); setSuggestionKey('');
+          pendingSend.current = null; transcript.current = false;
+        }}>新对话</button>}
       </header>
 
       <div className="message-list">
@@ -254,6 +313,10 @@ export function Component() {
         <div ref={bottomRef} />
       </div>
 
+      {pointId && !sending && !input && !recording && !transcribing && <div className="ask-actions">
+        {[stepQuery.current ? '这一步为什么' : '讲给我听', '举个例子', '考考我'].map(q =>
+          <button key={q} onClick={() => handleSend(q)}>{q}</button>)}
+      </div>}
       {sendError && <div className="send-error" role="alert">{sendError}</div>}
       <div className="input-bar">
         <button
@@ -263,7 +326,7 @@ export function Component() {
           disabled={sending || transcribing}
           title={recording ? '停止录音' : '语音输入'}
         >
-          {recording ? '停' : transcribing ? '转' : '麦'}
+          {recording ? <Square size={18} /> : transcribing ? <LoaderCircle size={18} /> : <Mic size={20} />}
         </button>
         <input
           value={input}
@@ -276,8 +339,8 @@ export function Component() {
           placeholder={transcribing ? '正在识别语音...' : '输入你的问题...'}
           disabled={sending || transcribing || recording}
         />
-        <button onClick={handleSend} disabled={sending || transcribing || recording || !input.trim()}>
-          {sending ? '...' : '发送'}
+        <button aria-label="发送" onClick={() => handleSend()} disabled={sending || transcribing || recording || !input.trim()}>
+          {sending ? <LoaderCircle size={18} /> : <Send size={18} />}
         </button>
       </div>
     </div>

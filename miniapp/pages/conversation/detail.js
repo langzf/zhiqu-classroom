@@ -41,9 +41,53 @@ Page({
 
   onLoad(options) {
     if (!requireAuth()) return;
-    this.setData({ id: options.id || '' });
-    this.loadData();
+    this.query = '';
+    if (options.point) {
+      this.pointUrl = '/app/content/knowledge-points/' + encodeURIComponent(options.point) + '/conversation';
+      this.query = options.version && options.step !== undefined
+        ? '?version=' + encodeURIComponent(options.version) + '&step=' + encodeURIComponent(options.step) : '';
+      if (this.query && options.selected !== undefined) this.query += '&selected=' + encodeURIComponent(options.selected);
+      this.lookup();
+    } else {
+      this.setData({ id: options.id || '' });
+      this.loadData();
+    }
     this.loadVoiceSetting();
+  },
+
+  async lookup() {
+    this.setData({ loadingPoint: true, lookupError: '' });
+    try {
+      const topic = await request({ url: this.pointUrl });
+      if (this.closed) return;
+      this.setData({ id: topic.id || '', pointTitle: topic.title, prompts: [this.query ? '这一步为什么' : '讲给我听', '举个例子', '考考我'] });
+      await this.loadData(Math.max(1, Math.ceil((topic.message_count || 0) / 100)));
+    } catch (err) {
+      if (!this.closed) this.setData({ lookupError: err.message || '请确认年级后重试' });
+    } finally {
+      if (!this.closed) this.setData({ loadingPoint: false });
+    }
+  },
+
+  restart() {
+    if (this.data.sending || this.data.recording) return;
+    this.openKey = null;
+    this.fresh = true;
+    this.pendingSend = null;
+    this.setData({ messages: [], id: '', input: '' });
+  },
+
+  async ensureConversation() {
+    if (this.data.id || !this.pointUrl) return;
+    this.openKey = this.openKey || createTraceContext().traceId;
+    const topic = await request({ url: this.pointUrl, method: 'POST',
+      data: { request_id: this.openKey, restart: !!this.fresh } });
+    if (!this.closed) this.setData({ id: topic.id });
+  },
+
+  quick(event) {
+    this.setData({ input: event.currentTarget.dataset.text });
+    return this.send();
   },
 
   onUnload() {
@@ -58,14 +102,20 @@ Page({
     }
   },
 
-  async loadData() {
+  async loadData(page = 1) {
     if (!this.data.id) return;
     try {
       const data = await request({
         url: `/app/tutor/conversations/${this.data.id}/messages`,
-        data: { page: 1, page_size: 100 }
+        data: { page, page_size: 100 }
       });
-      this.setData({ messages: data.items || [] }, this.scrollToBottom);
+      let messages = data.items || [];
+      if (page > 1 && messages.length < 20) {
+        const earlier = await request({ url: '/app/tutor/conversations/' + this.data.id + '/messages',
+          data: { page: page - 1, page_size: 100 } });
+        messages = earlier.items.concat(messages).slice(-100);
+      }
+      if (!this.closed) this.setData({ messages }, this.scrollToBottom);
     } catch (err) {
       wx.showToast({ title: err.message || '加载失败', icon: 'none' });
     }
@@ -149,7 +199,10 @@ Page({
       messages: this.data.messages.map((item) => item.id === localVoice.id ? { ...item, failed: false } : item)
     });
     try {
-      const result = await sendVoiceMessage(this.data.id, localVoice.metadata.audio.url, localVoice.id);
+      await this.ensureConversation();
+      if (this.closed) return;
+      const result = await sendVoiceMessage(this.data.id, localVoice.metadata.audio.url, localVoice.id, this.query);
+      this.query = '';
       if (this.closed) return;
       const nextMessages = this.data.messages
         .filter((item) => ![localVoice.id, result.user_message.id, result.assistant_message.id].includes(item.id))
@@ -186,10 +239,13 @@ Page({
     }, this.scrollToBottom);
 
     try {
+      await this.ensureConversation();
+      if (this.closed) return;
       if (!this.pendingSend || this.pendingSend.text !== text || this.pendingSend.id !== this.data.id) {
         this.pendingSend = { id: this.data.id, text, key: createTraceContext().traceId };
       }
-      const result = await sendMessage(this.data.id, text, this.pendingSend.key);
+      const result = await sendMessage(this.data.id, text, this.pendingSend.key, this.query);
+      this.query = '';
       this.pendingSend = null;
       const nextMessages = this.data.messages
         .filter((item) => item.id !== userMessage.id)

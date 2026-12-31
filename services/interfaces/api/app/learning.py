@@ -22,10 +22,10 @@ router = APIRouter(prefix="/api/v1/app/learning", tags=["app-learning"])
 
 
 @router.get("/choices", summary="我的审核单选题与已提交结果")
-async def my_choices(user: StudentUser, svc: LearningCoreSvc, response: Response,
+async def my_choices(user: StudentUser, svc: LearningCoreSvc, response: Response, point_id: UUID | None = None,
                      page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=30)):
     response.headers["Cache-Control"] = "private, no-store"
-    items, total = await svc.list_choices(user.sub, page, page_size)
+    items, total = await svc.list_choices(user.sub, page, page_size, point_id)
     return paged(items, total=total, page=page, page_size=page_size)
 
 

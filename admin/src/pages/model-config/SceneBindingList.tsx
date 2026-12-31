@@ -18,6 +18,8 @@ const SCENE_KEYS = [
   { value: 'exercise_gen', label: '练习题生成' },
   { value: 'content_summary', label: '内容摘要' },
   { value: 'knowledge_extract', label: '教材知识点提取' },
+  { value: 'lesson_generate', label: '知识点讲解生成' },
+  { value: 'lesson_review', label: '知识点讲解复核' },
   { value: 'knowledge_explain', label: '知识点讲解' },
   { value: 'homework_review', label: '作业批改' },
   { value: 'study_plan', label: '学习计划生成' },

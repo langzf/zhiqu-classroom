@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from typing import Annotated, Optional
 
 import structlog
-from fastapi import APIRouter, File, Header, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Header, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
 from application.services.tutor_requests import claim_send
@@ -36,10 +36,18 @@ async def teaching_options(user: CurrentUser, svc: TutorSvc, response: Response)
     return ok(await teaching_releases.options(svc.db, user.sub) if user.role == "student" else [])
 
 
+def lesson_step(svc: TutorSvc, version: UUID | None = None, step: int | None = None, selected: int | None = None):
+    if (version is None) != (step is None) or (version is None and selected is not None):
+        raise ValidationError("讲解版本和步骤须一起指定")
+    svc.lesson_step = (version, step, selected) if version else None
+
+
 async def _claim(svc, conv_id, key, kind, content):
     await svc.require_active(str(conv_id))
     if not key:
         return None, None
+    if svc.lesson_step:
+        kind += ":" + str(svc.lesson_step)
     return await claim_send(svc.db, str(conv_id), svc.student_id, key, kind, content)
 
 
@@ -206,6 +214,7 @@ async def send_message(
     conv_id: UUID, body: MessageSend,
     user: CurrentUser, svc: TutorSvc,
     request_key: RequestKey = None,
+    _step=Depends(lesson_step),
 ):
     claim, pair = await _claim(svc, conv_id, request_key, body.input_source, body.content.encode())
     if pair:
@@ -226,6 +235,7 @@ async def send_message_sync(
     conv_id: UUID, body: MessageSend,
     user: CurrentUser, svc: TutorSvc, voice_svc: VoiceSvc,
     request_key: RequestKey = None,
+    _step=Depends(lesson_step),
 ):
     claim, pair = await _claim(svc, conv_id, request_key, body.input_source, body.content.encode())
     if pair:
@@ -250,13 +260,15 @@ async def send_voice_message(
     voice_svc: VoiceSvc,
     file: UploadFile = File(...),
     request_key: RequestKey = None,
+    _step=Depends(lesson_step),
 ):
     await svc.require_active(str(conv_id))
     audio = await file.read()
     if not audio:
         raise ValidationError("empty audio file")
 
-    claim, pair = (await claim_send(svc.db, str(conv_id), user.sub, request_key, "voice", audio)
+    kind = "voice:" + str(svc.lesson_step) if svc.lesson_step else "voice"
+    claim, pair = (await claim_send(svc.db, str(conv_id), user.sub, request_key, kind, audio)
                    if request_key else (None, None))
     if pair:
         return _pair(*pair)

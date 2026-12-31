@@ -84,9 +84,9 @@ export interface Choice {
   explanation?: string;
 }
 
-export function listChoices(page: number) {
+export function listChoices(page: number, point_id?: string) {
   return client.get<ApiResponse<PaginatedData<Choice>>>('/app/learning/choices', {
-    params: { page, page_size: 10 },
+    params: { page, page_size: 10, point_id },
   }).then(unwrapPaged);
 }
 

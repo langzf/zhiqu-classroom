@@ -8,6 +8,7 @@
   </view>
 
   <view class="section">
+    <navigator class="practice-entry" url="/pages/lessons/index" style="text-align:center;margin-bottom:20rpx">教材与知识点</navigator>
     <button class="practice-entry" bindtap="goPractice">单选练习</button>
   </view>
   <view class="section">

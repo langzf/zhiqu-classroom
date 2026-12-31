@@ -320,6 +320,9 @@ class VoiceService:
     async def _resolve_profile(self, profile_id: UUID | str | None) -> VoiceProfile:
         if profile_id:
             return await self.get_profile(profile_id)
+        return await self.default_profile()
+
+    async def default_profile(self) -> VoiceProfile:
         stmt = (
             select(VoiceProfile)
             .where(

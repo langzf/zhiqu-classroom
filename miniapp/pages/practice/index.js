@@ -12,6 +12,9 @@ function view(row) {
 
 Page({
   data: { loading: true, items: [], page: 1, pages: 1, failed: false, busy: false },
+  onLoad(options) {
+    this.pointId = options.point;
+  },
   onShow() {
     if (requireAuth()) this.load(1);
   },
@@ -27,7 +30,7 @@ Page({
     const token = getToken();
     this.setData({ loading: true, failed: false, busy: false });
     try {
-      const data = await request({ url: '/app/learning/choices', data: { page, page_size: 10 } });
+      const data = await request({ url: '/app/learning/choices', data: { page, page_size: 10, ...(this.pointId ? { point_id: this.pointId } : {}) } });
       if (ticket !== this.ticket || token !== getToken()) return;
       this.setData({ page, pages: Math.ceil(data.total / data.page_size), items: data.items.map(view), loading: false });
     } catch {
