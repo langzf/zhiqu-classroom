@@ -4,6 +4,8 @@
 
 ## 知识点讲解与直问
 
+- H5 章节列表和知识点详情返回 `preview`。有效管理员仅可通过详情 GET 预览简介和已发布的公开内容，不查询学生任务；自测提交、朗读和知识点会话仍限学生。回归见 [test_lessons.py](tests/test_lessons.py)。
+
 - 发布前备份数据库，执行 `alembic upgrade head` 至 `a3c72df47b21`（在 `f2b12e806da1` 上增加发布版唯一索引）。先发后端，再发管理端、H5、小程序。回退应用可保留索引和数据，勿清理版本。下文旧版本号为历史功能基线。
 - 配置管理员后台的 `lesson_generate` 与 `lesson_review` 两个独立场景，含 PDF 原页的点要求两者均带 vision。直问用 `tutor_chat`，无需先生成讲解。学生须为有效账号且档案年级匹配。发布后后台准备默认音色，个人音色按需缓存；音频异常不阻塞文本。
 - [接口](interfaces/api/lessons.py)：后台教材下 GET/POST lessons，按知识点 ID 列表指定范围；任务按教材 metadata.lesson_batch 隔离，暂停/继续/取消/重试均传任务 ID。已确认版本与生成草稿存为 generated_resources.explanation，版本内容不可原地改写，来源变更停止展示。学生读取 /app/content/knowledge-points/{id}/lesson，提交版本和选项自测，不计分；GET conversation 只查本人最近会话，首次发送 POST conversation，重开传 restart 和新的 request_id。消息按需传 version、step 和 selected，不接受客户端教材正文。

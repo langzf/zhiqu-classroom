@@ -11,10 +11,10 @@ from application.services.content_service import ContentService
 from application.services.textbook_import import event
 from application.services.learning_core_service import LearningCoreService
 from infrastructure.persistence.models import (
-    Chapter, Conversation, GeneratedResource, KnowledgePoint, Textbook,
+    Chapter, Conversation, GeneratedResource, KnowledgePoint, Textbook, User,
 )
 from interfaces.schemas.lesson import Lesson
-from shared.exceptions import ConflictError, NotFoundError, ValidationError
+from shared.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 
 
 def points():
@@ -67,12 +67,26 @@ def current(row, items):
         return live
 
 
-async def ready_ids(db, chapter_id, student):
-    profile = await LearningCoreService(db).practice_profile(student)
-    if not profile:
+async def admin_preview(db, user):
+    if user.role != "admin":
+        return False
+    active = await db.scalar(select(User.id).where(
+        User.id == user.sub, User.role == "admin", User.is_active.is_(True), User.deleted_at.is_(None)))
+    if not active:
+        raise ForbiddenError("管理员账号不可用")
+    return True
+
+
+async def ready_ids(db, chapter_id, user):
+    stmt = points().where(Chapter.id == chapter_id)
+    if user.role == "student":
+        profile = await LearningCoreService(db).practice_profile(user.sub)
+        if not profile:
+            return set()
+        stmt = stmt.where(Textbook.grade_range.in_(ContentService.visible_grade_ranges(profile.grade)))
+    elif not await admin_preview(db, user):
         return set()
-    rows = await db.execute(points().where(Chapter.id == chapter_id,
-                                           Textbook.grade_range.in_(ContentService.visible_grade_ranges(profile.grade))))
+    rows = await db.execute(stmt)
     sources = {row.id: fingerprint(row) for row in rows}
     if not sources:
         return set()

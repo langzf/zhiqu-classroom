@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, MessageCircle, Volume2, Square, Star } from 'lucide-react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { pointLesson, lessonAudio, checkAnswer, type PointDetail, type CountRow } from '@/api/content';
+import { pointLesson, pointError, lessonAudio, checkAnswer, type PointDetail, type CountRow } from '@/api/content';
 import ChoiceList from '@/components/ChoiceList';
 import './ChapterDetailPage.css';
 
@@ -22,7 +22,8 @@ export function Component() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const [data, setData] = useState<PointDetail>();
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState('');
+  const [retry, setRetry] = useState(0);
   const [answer, setAnswer] = useState<{ correct: boolean; feedback: string; index: number }>();
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
@@ -34,10 +35,13 @@ export function Component() {
   const step = lesson?.steps[index];
   useEffect(() => {
     let live = true;
+    setFailure('');
+    setData(undefined);
+    setAnswer(undefined);
     pointLesson(pointId).then(row => { if (live) setData(row); })
-      .catch(() => { if (live) setFailed(true); });
+      .catch(err => { if (live) setFailure(pointError(err, '知识点暂时无法加载，请稍后重试。')); });
     return () => { live = false; };
-  }, [pointId]);
+  }, [pointId, retry]);
 
   function stop() {
     ticket.current++;
@@ -85,12 +89,13 @@ export function Component() {
     <header className="ch-header">
       <button aria-label="返回" onClick={() => navigate(-1)}><ArrowLeft size={21} /></button>
       <h1>{data?.title || '知识点'}</h1>
-      {data && <button className="point-ask" onClick={() => navigate('/point/' + pointId + '/ask' +
+      {data?.preview && <small>管理员预览</small>}
+      {data && !data.preview && <button className="point-ask" onClick={() => navigate('/point/' + pointId + '/ask' +
         (lesson ? '?version=' + lesson.version + '&step=' + index +
           (!step && answer ? '&selected=' + answer.index : '') : ''))}>
         <MessageCircle size={17} />问 AI</button>}
     </header>
-    {failed ? <button onClick={() => window.location.reload()}>无法读取，请确认年级后重试</button> :
+    {failure ? <div role="alert">{failure}<button onClick={() => setRetry(n => n + 1)}>重试</button></div> :
       !data ? <div className="spinner" /> : !lesson ? <p>{data.description || '暂无简介'}</p> :
         <section className="lesson-body">
           <p>{lesson.goal}</p>
@@ -99,12 +104,13 @@ export function Component() {
           <h2>{step?.title || '随堂自测'}</h2>
           {step ? <>
             <Diagram row={step.row} /><p>{step.text}</p>
-            <button onClick={listen}>{audio ? <Square size={16} /> : <Volume2 size={18} />}
-              {audio === 'playing' ? '停止' : audio ? '加载中' : '听讲解'}</button>
+            {!data.preview && <button onClick={listen}>{audio ? <Square size={16} /> : <Volume2 size={18} />}
+              {audio === 'playing' ? '停止' : audio ? '加载中' : '听讲解'}</button>}
           </> : <>
             <Diagram row={lesson.quiz.row} />
             <p>{lesson.quiz.question}</p>
             {lesson.quiz.options.map((option, i) =>
+              data.preview ? <p key={i}>{option}</p> :
               <button key={i} className="lesson-option" disabled={checking} onClick={() => check(i)}
                 aria-pressed={answer?.index === i}>{option}</button>)}
             {answer && <p role="status">{answer.correct ? '答对了！' : '再想想：'}{answer.feedback}</p>}
@@ -113,7 +119,7 @@ export function Component() {
           <div className="lesson-actions">
             {index > 0 && <button onClick={() => go(index - 1)}>上一步</button>}
             {step && <button className="next" onClick={() => go(index + 1)}>
-              {index + 1 === lesson.steps.length ? '做自测' : '下一步'}<ArrowRight size={17} /></button>}
+              {index + 1 === lesson.steps.length ? (data.preview ? '预览自测' : '做自测') : '下一步'}<ArrowRight size={17} /></button>}
           </div>
           {error && <p role="alert">{error}</p>}
         </section>}

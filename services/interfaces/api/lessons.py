@@ -6,7 +6,7 @@ from fastapi import APIRouter, Body, Response
 
 from application.services import lesson_audio, lesson_batch, lessons
 from application.services.textbook_import import event
-from interfaces.api.deps import AdminUser, ContentSvc, DbSession, LearningCoreSvc, StudentUser, TutorSvc, VoiceSvc
+from interfaces.api.deps import AdminUser, ContentSvc, DbSession, LearningCoreSvc, LessonReader, StudentUser, TutorSvc, VoiceSvc
 from interfaces.schemas.lesson import Ask, Batch, Edit
 from shared.exceptions import BusinessError, ValidationError
 from shared.response import ok
@@ -53,11 +53,14 @@ async def update(key: UUID, action: Literal["save", "publish", "withdraw"], body
 
 
 @router.get(POINT + "/lesson")
-async def read_lesson(key: UUID, user: StudentUser, db: DbSession, learning: LearningCoreSvc, response: Response):
+async def read_lesson(key: UUID, user: LessonReader, db: DbSession, learning: LearningCoreSvc, response: Response):
     response.headers["Cache-Control"] = "private, no-store"
-    row = await lessons.point(db, key, user.sub)
-    _, total = await learning.list_choices(user.sub, 1, 1, key)
-    return ok({"id": key, "title": row.title, "description": row.description, "choices": total,
+    preview = await lessons.admin_preview(db, user)
+    row = await lessons.point(db, key, None if preview else user.sub)
+    total = 0
+    if not preview:
+        _, total = await learning.list_choices(user.sub, 1, 1, key)
+    return ok({"id": key, "title": row.title, "description": row.description, "choices": total, "preview": preview,
                "lesson": lessons.public(await lessons.read(db, row))})
 
 

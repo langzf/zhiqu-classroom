@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from application.services import lesson_batch as batch, lessons
 from application.services.tutor_service import TutorService
-from infrastructure.persistence.models import Chapter, Conversation, KnowledgePoint, StudentProfile, Textbook
+from infrastructure.persistence.models import Chapter, Conversation, KnowledgePoint, StudentProfile, Textbook, User
 from interfaces.schemas.lesson import Lesson
 
 
@@ -40,6 +40,39 @@ async def setup(api, monkeypatch):
     monkeypatch.setattr(batch, "ask", AsyncMock(side_effect=[
         LESSON, {"approved": True, "lesson": LESSON, "evidence": "从左数"}]))
     return f"app/content/knowledge-points/{kp.id}", f"admin/content/textbooks/{book.id}/lessons", kp
+
+
+@pytest.mark.asyncio
+async def test_admin_preview_is_read_only_and_published_only(api, monkeypatch):
+    client, db, actor, _, admin = api
+    root, _, kp = await setup(api, monkeypatch)
+    chapter = f"app/content/chapters/{kp.chapter_id}/knowledge-points"
+    assert (await client.get(chapter)).json()["data"][0]["preview"] is False
+    actor.sub, actor.role = admin, "admin"
+    row = await lessons.point(db, kp.id)
+    draft = await lessons.save(db, row, Lesson.model_validate(LESSON), "从左数", manual=True, publish=False)
+    detail = (await client.get(root + "/lesson")).json()["data"]
+    assert detail["preview"] and detail["description"] == kp.description
+    assert detail["choices"] == 0 and detail["lesson"] is None
+    assert not (await client.get(chapter)).json()["data"][0]["has_lesson"]
+    await lessons.activate(db, row, draft)
+    entry = (await client.get(chapter)).json()["data"][0]
+    assert entry["preview"] and entry["has_lesson"]
+    lesson = (await client.get(root + "/lesson")).json()["data"]["lesson"]
+    assert lesson["goal"] == LESSON["goal"] and "correct" not in lesson["quiz"]
+    assert (await client.get(root + "/conversation")).status_code == 403
+    assert (await client.post(root + "/conversation", json={"request_id": str(uuid4())})).status_code == 403
+    assert (await client.get(root + f"/lesson/{draft.id}/audio/0")).status_code == 403
+    assert (await client.post(root + f"/lesson/{draft.id}/check", json={"selected": 0})).status_code == 403
+    actor.role = "guardian"
+    assert (await client.get(root + "/lesson")).status_code == 403
+    assert not (await client.get(chapter)).json()["data"][0]["has_lesson"]
+    actor.role = "admin"
+    account = await db.get(User, admin)
+    account.is_active = False
+    await db.flush()
+    assert (await client.get(root + "/lesson")).status_code == 403
+    assert (await client.get(chapter)).status_code == 403
 
 
 @pytest.mark.asyncio

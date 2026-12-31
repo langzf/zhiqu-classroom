@@ -1,15 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { ArrowLeft, MessageCircle, ChevronRight } from 'lucide-react';
-import { listKnowledgePoints } from '@/api/content';
-import type { KnowledgePoint } from '@zhiqu/shared';
+import { listKnowledgePoints, type ChapterPoint } from '@/api/content';
 import './ChapterDetailPage.css';
 
 export function Component() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const [points, setPoints] = useState<(KnowledgePoint & { has_lesson?: boolean })[]>();
+  const [points, setPoints] = useState<ChapterPoint[]>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let live = true;
@@ -37,9 +36,9 @@ export function Component() {
             <span>{index + 1}</span>
             <div>{point.title}<small>{point.has_lesson ? '看讲解' : '知识点简介'} <ChevronRight size={14} /></small></div>
           </button>
-          <button className="point-ask" onClick={() => open('/point/' + point.id + '/ask')}>
+          {!point.preview && <button className="point-ask" onClick={() => open('/point/' + point.id + '/ask')}>
             <MessageCircle size={17} />问 AI
-          </button>
+          </button>}
         </div>)}
   </main>;
 }

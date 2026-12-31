@@ -6,7 +6,7 @@ import { createTraceContext, reportTraceLog } from '@/api/trace';
 import type { Conversation, Message } from '@zhiqu/shared';
 import { TutorReply } from '@zhiqu/shared/tutor-reply';
 import { MemorySettings } from '@/components/MemorySettings';
-import { pointChat } from '@/api/content';
+import { pointChat, pointError } from '@/api/content';
 import { Mic, Square, Send, LoaderCircle } from 'lucide-react';
 import './ChapterDetailPage.css';
 import './ConversationPage.css';
@@ -16,7 +16,7 @@ export function Component() {
   const [id, setId] = useState(routeId);
   const [pointTitle, setPointTitle] = useState('');
   const [params] = useSearchParams();
-  const [lookupFailed, setLookupFailed] = useState(false);
+  const [lookupError, setLookupError] = useState('');
   const restart = useRef(false);
   const opening = useRef(createTraceContext().traceId);
   const stepQuery = useRef(pointId && params.has('version') && params.has('step')
@@ -75,7 +75,10 @@ export function Component() {
         setMessages(Array.isArray(paginated.items) ? paginated.items : []);
       }
     }
-    load().catch(() => { if (live) setLookupFailed(true); })
+    setLookupError('');
+    load().catch(err => {
+      if (live) setLookupError(pointId ? pointError(err, '暂时无法打开知识点会话。') : '暂时无法打开对话。');
+    })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [routeId, pointId]);
@@ -183,10 +186,10 @@ export function Component() {
         if (!topic.id) throw new Error();
         target = topic.id;
         setId(target);
-      } catch {
+      } catch (err) {
         setSending(false);
         setInput(text);
-        setSendError('无法打开知识点会话，请确认年级后重试。');
+        setSendError(pointError(err, '暂时无法打开知识点会话，请稍后重试。'));
         return;
       }
     }
@@ -259,9 +262,9 @@ export function Component() {
     return <div className="loading-center"><div className="spinner" /></div>;
   }
 
-  if (lookupFailed) return <div className="chapter-detail-page">
+  if (lookupError) return <div className="chapter-detail-page">
     <button onClick={() => navigate(-1)}>返回</button>
-    <p>无法打开对话，请确认年级和教材权限。</p>
+    <p role="alert">{lookupError}</p>
     <button onClick={() => window.location.reload()}>重新加载</button>
   </div>;
   const safeMessages = Array.isArray(messages) ? messages : [];

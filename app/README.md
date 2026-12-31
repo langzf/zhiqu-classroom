@@ -1,5 +1,7 @@
 # App（学生端）
 
+管理员从 H5 进入知识点时为只读预览：可阅读简介、当前已发布讲解和自测题面。问 AI、朗读、答题和个人练习请使用匹配年级的学生账号。加载异常可在当前页重试。
+
 [知识点列表](src/pages/ChapterDetailPage.tsx) 直接点「问 AI」，无需先生成讲解；[讲解页](src/pages/LessonPage.tsx) 按步骤阅读、听讲、自测及查看本人的关联练习。/point/:pointId/ask 复用会话页，首次发送创建会话；年级不匹配时请联系管理员。发布前用手机宽度验证从自测进入问答、返回原步骤、未生成讲解时的直接提问。
 
 「学习 → [教材详情](src/pages/TextbookDetailPage.tsx) → [章节](src/pages/ChapterDetailPage.tsx)」显示已解析教材的目录及管理员确认的知识点。教材详情使用 `/textbook/:id`，章节使用 `/chapter/:id`，不展示模型候选。

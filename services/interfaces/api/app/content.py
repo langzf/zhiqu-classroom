@@ -53,8 +53,9 @@ async def list_knowledge_points(
     chapter_id: UUID, _user: CurrentUser, svc: ContentSvc,
 ):
     items, _total = await svc.list_knowledge_points(str(chapter_id), page_size=1500)
-    ready = await lessons.ready_ids(svc.db, chapter_id, _user.sub) if _user.role == "student" else set()
-    data = [dict(KnowledgePointOut.model_validate(kp).model_dump(), has_lesson=kp.id in ready) for kp in items]
+    ready = await lessons.ready_ids(svc.db, chapter_id, _user)
+    data = [dict(KnowledgePointOut.model_validate(kp).model_dump(), has_lesson=kp.id in ready,
+                 preview=_user.role == "admin") for kp in items]
     return ok(data)
 
 

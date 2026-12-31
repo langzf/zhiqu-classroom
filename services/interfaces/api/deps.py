@@ -74,6 +74,7 @@ def require_role(*roles: str):
 
 AdminUser = Annotated[TokenPayload, Depends(require_role("admin"))]
 StudentUser = Annotated[TokenPayload, Depends(require_role("student"))]
+LessonReader = Annotated[TokenPayload, Depends(require_role("student", "admin"))]
 GuardianUser = Annotated[TokenPayload, Depends(require_role("guardian"))]
 
 

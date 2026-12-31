@@ -1,6 +1,7 @@
 import type { ApiResponse, PaginatedData } from '@zhiqu/shared';
 import type { Textbook, Chapter, KnowledgePoint } from '@zhiqu/shared';
 import { client, unwrap, unwrapPaged, unwrapList } from './client';
+import { isAxiosError } from 'axios';
 
 /** ── 教材 ── */
 export function listTextbooks(params: { page?: number; page_size?: number; subject?: string; grade_range?: string } = {}) {
@@ -17,13 +18,26 @@ export function listChapters(textbookId: string) {
 }
 
 /** ── 知识点 ── */
+export type ChapterPoint = KnowledgePoint & { has_lesson: boolean; preview: boolean };
 export function listKnowledgePoints(chapterId: string) {
-  return client.get<ApiResponse<KnowledgePoint[]>>(`/app/content/chapters/${chapterId}/knowledge-points`).then(unwrapList);
+  return client.get<ApiResponse<ChapterPoint[]>>(`/app/content/chapters/${chapterId}/knowledge-points`).then(unwrapList);
+}
+
+export function pointError(error: unknown, fallback: string) {
+  if (!isAxiosError(error)) return fallback;
+  const { response } = error;
+  if (!response) return '网络连接失败，请检查网络后重试。';
+  if (response.status === 403) return '当前账号没有操作权限，请使用学生账号。';
+  if (response.status === 404) return '知识点不存在或不在当前年级范围内。';
+  if (response.status === 422 && response.data?.message === '请联系管理员设置学生年级') {
+    return '请联系管理员设置学生年级。';
+  }
+  return fallback;
 }
 
 export interface CountRow { count: number; marked: number; direction: 'left' | 'right' }
 export interface PointDetail {
-  id: string; title: string; description?: string; choices: number;
+  id: string; title: string; description?: string; choices: number; preview: boolean;
   lesson: null | {
     version: string; goal: string; summary: string;
     steps: { title: string; text: string; row?: CountRow }[];
