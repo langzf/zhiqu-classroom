@@ -122,3 +122,45 @@ test('point lookup is read-only; first send creates a scoped conversation and fo
   assert.equal(calls[4].data.restart, true);
   assert.notEqual(calls[1].data.request_id, calls[4].data.request_id);
 });
+
+test('lesson history opens the selected thread, not the latest, and skips preferences', async t => {
+  const calls = [];
+  t.mock.method(wx, 'request', opts => {
+    if (opts.url.endsWith('/v1/logs/batch')) return;
+    calls.push(opts.url);
+    const data = opts.url.endsWith('/old') ? { id: 'old', lesson_point_id: 'p1', title: '原问题', message_count: 2 }
+      : opts.url.endsWith('/messages') ? { items: [{ id: 'one' }] } : pair;
+    opts.success({ statusCode: 200, data: { code: 0, data } });
+  });
+  page = { ...page, closed: false, historyId: 'old', pointUrl: null, query: '',
+    data: { ...page.data, recording: false, sending: false, messages: [] } };
+  await page.lookup();
+  assert.equal(page.data.pointTitle, '原问题');
+  assert.equal(page.data.messages[0].id, 'one');
+  page.data.input = '以后慢点讲';
+  await page.send();
+  assert.equal(calls.length, 3);
+  assert.ok(calls[2].endsWith('/old/messages/sync'));
+  assert.ok(page.pointUrl.endsWith('/p1/conversation'));
+});
+
+test('late general response cannot replace lesson results or their pagination', async t => {
+  let chat;
+  const calls = [];
+  t.mock.method(global, 'Page', def => { chat = { ...def, setData(data) { Object.assign(this.data, data); } }; });
+  t.mock.method(wx, 'request', opts => { if (opts.url.endsWith('/conversations')) calls.push(opts); });
+  require('../../miniapp/pages/chat/index.js');
+  const general = chat.loadConversations();
+  const lesson = chat.selectScope({ currentTarget: { dataset: { scope: 'lesson' } } });
+  const reply = (n, id) => calls[n].success({ statusCode: 200, data: { code: 0,
+    data: { items: [{ id }], total_pages: 2 } } });
+  reply(1, 'L1');
+  await lesson;
+  reply(0, 'G1');
+  await general;
+  const more = chat.onReachBottom();
+  assert.deepEqual(calls[2].data, { scope: 'lesson', page: 2, page_size: 30 });
+  reply(2, 'L2');
+  await more;
+  assert.deepEqual(chat.data.conversations.map(item => item.id), ['L1', 'L2']);
+});

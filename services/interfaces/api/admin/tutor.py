@@ -1,6 +1,6 @@
 """管理后台 - AI 导师管理路由"""
 
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Literal
 from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
 
@@ -73,11 +73,13 @@ async def list_conversations(
     user: AdminUser,
     svc: TutorSvc,
     scene: str | None = None,
+    scope: Literal["general", "lesson"] = "general",
     student_id: str | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ):
     items, total = await svc.list_conversations(
+        scope=scope,
         scene=scene,
         student_id=student_id,
         page=page,

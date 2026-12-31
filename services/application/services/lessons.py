@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import String, cast, select
 from sqlalchemy.orm import noload
 
 from application.services.content_service import ContentService
@@ -189,15 +189,31 @@ async def conversation(svc, key, student, body=None):
             "message_count": conv.message_count if conv else 0}
 
 
+async def visible_threads(db, student):
+    profile = await LearningCoreService(db).practice_profile(student)
+    grades = ContentService.visible_grade_ranges(profile.grade if profile else None)
+    return points().where(
+        cast(KnowledgePoint.id, String) == Conversation.context["lesson_point"].astext,
+        cast(Chapter.id, String) == Conversation.context["chapter_id"].astext,
+        Textbook.subject == Conversation.context["subject"].astext,
+        Textbook.grade_range.in_(grades),
+    ).correlate(Conversation).exists()
+
+
+async def bound_point(db, student, conv):
+    row = await point(db, UUID(conv.context["lesson_point"]), student)
+    if row.subject != conv.context["subject"] or str(row.chapter_id) != conv.context["chapter_id"]:
+        raise ConflictError("知识点归属已变更，请重新进入")
+    return row
+
+
 async def ground(db, student, conv, step_ref=None):
     key = (conv.context or {}).get("lesson_point")
     if not key:
         if step_ref:
             raise ValidationError("此会话未绑定知识点")
         return ""
-    row = await point(db, UUID(key), student)
-    if row.subject != conv.context["subject"] or str(row.chapter_id) != conv.context["chapter_id"]:
-        raise ConflictError("知识点归属已变更，请重新进入")
+    row = await bound_point(db, student, conv)
     data = {"教材": row.book, "学科": row.subject, "年级": row.grade_range, "章节": row.chapter,
             "知识点": row.title, "说明": (row.description or "")[:1200]}
     if (row.tags or {}).get("evidence"):

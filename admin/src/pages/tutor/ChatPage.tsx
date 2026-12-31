@@ -19,9 +19,16 @@ const { Text, Paragraph } = Typography;
 
 export default function ChatPage() {
   const { id: convId } = useParams<{ id: string }>();
+  return <Thread key={convId} convId={convId} />;
+}
+
+function Thread({ convId }: { convId?: string }) {
   const navigate = useNavigate();
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [earlierPage, setEarlierPage] = useState(0);
+  const [fetchingEarlier, setFetchingEarlier] = useState(false);
+  const prepend = useRef(false);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [inputText, setInputText] = useState('');
@@ -45,11 +52,13 @@ export default function ChatPage() {
     if (!convId) return;
     setLoading(true);
     try {
-      const [conv, msgRes, profiles] = await Promise.all([
-        getConversation(convId),
-        listMessages(convId, { page: 1, page_size: 100 }),
-        listVoiceProfiles(false),
+      const conv = await getConversation(convId);
+      const page = Math.max(1, Math.ceil(conv.message_count / 100));
+      const [msgRes, profiles] = await Promise.all([
+        listMessages(convId, { page, page_size: 100 }),
+        listVoiceProfiles(false).catch(() => []),
       ]);
+      setEarlierPage(page - 1);
       setConversation(conv);
       setMessages(msgRes.items);
       setVoiceProfiles(profiles);
@@ -66,6 +75,7 @@ export default function ChatPage() {
   }, [fetchData]);
 
   useEffect(() => {
+    if (prepend.current) { prepend.current = false; return; }
     scrollToBottom();
   }, [messages, streamingText, sending]);
 
@@ -77,6 +87,18 @@ export default function ChatPage() {
       }
     };
   }, []);
+
+  const loadEarlier = async () => {
+    if (!convId || !earlierPage || fetchingEarlier) return;
+    setFetchingEarlier(true);
+    try {
+      const older = await listMessages(convId, { page: earlierPage, page_size: 100 });
+      prepend.current = true;
+      setMessages(current => [...older.items, ...current]);
+      setEarlierPage(earlierPage - 1);
+    } catch { message.error('更早消息加载失败，请重试'); }
+    finally { setFetchingEarlier(false); }
+  };
 
   const playAssistantText = async (text: string, messageId: string) => {
     if (!text.trim()) return;
@@ -143,7 +165,7 @@ export default function ChatPage() {
 
   const handleSend = async () => {
     const text = inputText.trim();
-    if (!text || !convId || sending) return;
+    if (!text || !convId || sending || !conversation || conversation.lesson_point_id) return;
 
     const tempUserMsg: Message = {
       id: `temp-user-${Date.now()}`,
@@ -276,10 +298,10 @@ export default function ChatPage() {
           <Button
             type="text"
             icon={<ArrowLeftOutlined />}
-            onClick={() => navigate('/tutor')}
+            onClick={() => navigate(conversation?.lesson_point_id ? '/tutor?scope=lesson' : '/tutor')}
           />
           <span>{conversation?.title || '对话'}</span>
-          {conversation?.scene && <Tag>{conversation.scene}</Tag>}
+          {conversation?.scene && <Tag>{conversation.lesson_point_id ? '知识点答疑 · 只读' : conversation.scene}</Tag>}
         </Space>
       }
       extra={
@@ -303,8 +325,9 @@ export default function ChatPage() {
           background: '#fafafa',
         }}
       >
+        {earlierPage > 0 && <Button loading={fetchingEarlier} disabled={sending} onClick={loadEarlier}>加载更早消息</Button>}
         {messages.length === 0 && !sending ? (
-          <Empty description="暂无消息，发送第一条消息开始对话" style={{ marginTop: 60 }} />
+          <Empty description="暂无消息" style={{ marginTop: 60 }} />
         ) : (
           <>
             {messages.map(renderMessage)}
@@ -329,6 +352,7 @@ export default function ChatPage() {
         <div ref={messagesEndRef} />
       </div>
 
+      {conversation && !conversation.lesson_point_id && <>
       <Divider style={{ margin: 0 }} />
 
       <div style={{ padding: '12px 24px', background: '#fff' }}>
@@ -364,6 +388,7 @@ export default function ChatPage() {
           </Button>
         </Space.Compact>
       </div>
+      </>}
     </Card>
   );
 }

@@ -5,7 +5,7 @@ import { applyTraceHeaders, createTraceContext } from './trace';
 import { client, unwrap, unwrapPaged } from './client';
 
 /** 获取对话列表 */
-export function listConversations(params: { scene?: string; page?: number; page_size?: number } = {}) {
+export function listConversations(params: { scope?: 'general' | 'lesson'; scene?: string; page?: number; page_size?: number } = {}) {
   return client.get<ApiResponse<PaginatedData<Conversation>>>('/app/tutor/conversations', { params }).then(unwrapPaged);
 }
 

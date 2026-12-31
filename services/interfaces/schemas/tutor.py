@@ -10,7 +10,7 @@ from datetime import datetime
 from uuid import UUID
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AliasPath, BaseModel, Field, field_validator, model_validator
 
 from interfaces.schemas.base import OrmBase
 from shared.tutor_context import TutorContext
@@ -55,6 +55,7 @@ class ConversationOut(OrmBase):
     message_count: int
     last_message_at: Optional[datetime]
     context: Optional[dict]
+    lesson_point_id: UUID | None = Field(None, validation_alias=AliasPath("context", "lesson_point"))
     created_at: datetime
     updated_at: datetime
 

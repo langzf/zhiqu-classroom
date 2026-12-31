@@ -13,6 +13,8 @@ Page({
     grades: [],
     gradeIndex: 0,
     selectedSubject: 0,
+    scope: 'general',
+    hasMore: false,
     conversations: []
   },
 
@@ -53,23 +55,40 @@ Page({
     this.loadConversations().finally(() => wx.stopPullDownRefresh());
   },
 
-  async loadConversations() {
-    this.setData({ loading: true });
+  selectScope(event) {
+    const scope = event.currentTarget.dataset.scope;
+    if (scope === this.data.scope || this.data.creating) return;
+    this.setData({ scope, conversations: [], hasMore: false });
+    return this.loadConversations();
+  },
+
+  onReachBottom() {
+    if (!this.data.loading && this.data.hasMore) return this.loadConversations(this.page + 1);
+  },
+
+  async loadConversations(page = 1) {
+    const ticket = this.listTicket = (this.listTicket || 0) + 1;
+    this.setData({ loading: true, failed: false });
     try {
       const data = await request({
         url: '/app/tutor/conversations',
-        data: { page: 1, page_size: 30 }
+        data: { scope: this.data.scope, page, page_size: 30 }
       });
+      if (ticket !== this.listTicket) return;
       const conversations = (data.items || []).map((item) => ({
         ...item,
-        sceneLabel: sceneLabel(item.scene),
+        sceneLabel: item.lesson_point_id ? item.message_count + ' 条消息' : sceneLabel(item.scene),
         timeText: formatDateTime(item.last_message_at || item.updated_at || item.created_at)
       }));
-      this.setData({ conversations });
+      this.page = page;
+      this.setData({ conversations: page === 1 ? conversations : this.data.conversations.concat(conversations),
+        hasMore: page < data.total_pages });
     } catch (err) {
+      if (ticket !== this.listTicket) return;
+      this.setData({ failed: true });
       wx.showToast({ title: err.message || '加载失败', icon: 'none' });
     } finally {
-      this.setData({ loading: false });
+      if (ticket === this.listTicket) this.setData({ loading: false });
     }
   },
 

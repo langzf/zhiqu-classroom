@@ -1,12 +1,12 @@
-import { useEffect, useState, useCallback } from 'react';
-import { Card, Table, Tag, Button, Space, Select, message, Popconfirm } from 'antd';
+import { useEffect, useState, useCallback, useRef } from 'react';
+import { Card, Table, Tag, Button, Space, Select, message, Popconfirm, Segmented } from 'antd';
 import {
   PlusOutlined,
   ReloadOutlined,
   DeleteOutlined,
   MessageOutlined,
 } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { ColumnsType } from 'antd/es/table';
 import {
   listConversations,
@@ -24,7 +24,18 @@ const SCENE_MAP: Record<string, { label: string; color: string }> = {
 };
 
 export default function ConversationList() {
+  const [params, setParams] = useSearchParams();
+  const scope = params.get('scope') === 'lesson' ? 'lesson' : 'general';
+  return <Card title="AI 导师对话" extra={<Segmented value={scope} options={[
+    { label: '普通问答', value: 'general' }, { label: '知识点答疑', value: 'lesson' },
+  ]} onChange={val => setParams(val === 'lesson' ? { scope: 'lesson' } : {}, { replace: true })} />}>
+    <Threads key={scope} scope={scope} />
+  </Card>;
+}
+
+function Threads({ scope }: { scope: 'general' | 'lesson' }) {
   const navigate = useNavigate();
+  const request = useRef(0);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
@@ -33,24 +44,28 @@ export default function ConversationList() {
   const [sceneFilter, setSceneFilter] = useState<string | undefined>();
 
   const fetchConversations = useCallback(async () => {
+    const current = ++request.current;
     setLoading(true);
     try {
       const res = await listConversations({
+        scope,
         scene: sceneFilter,
         page,
         page_size: pageSize,
       });
+      if (current !== request.current) return;
       setConversations(res.items);
       setTotal(res.total);
     } catch (err: unknown) {
-      message.error(err instanceof Error ? err.message : '加载失败');
+      if (current === request.current) message.error(err instanceof Error ? err.message : '加载失败');
     } finally {
-      setLoading(false);
+      if (current === request.current) setLoading(false);
     }
-  }, [sceneFilter, page, pageSize]);
+  }, [scope, sceneFilter, page, pageSize]);
 
   useEffect(() => {
     fetchConversations();
+    return () => { request.current++; };
   }, [fetchConversations]);
 
   const handleCreate = async () => {
@@ -104,10 +119,10 @@ export default function ConversationList() {
     },
     {
       title: '状态',
-      dataIndex: 'is_active',
+      dataIndex: 'status',
       width: 90,
-      render: (val: boolean) => (
-        <Tag color={val ? 'green' : 'default'}>{val ? '进行中' : '已结束'}</Tag>
+      render: (val: string) => (
+        <Tag color={val === 'active' ? 'green' : 'default'}>{val === 'active' ? '进行中' : '已结束'}</Tag>
       ),
     },
     {
@@ -133,7 +148,7 @@ export default function ConversationList() {
             icon={<MessageOutlined />}
             onClick={() => navigate(`/tutor/${record.id}`)}
           >
-            对话
+            {record.lesson_point_id ? '查看' : '对话'}
           </Button>
           <Popconfirm
             title="确认删除该对话？"
@@ -151,11 +166,9 @@ export default function ConversationList() {
   ];
 
   return (
-    <Card
-      title="AI 导师对话"
-      extra={
-        <Space>
-          <Select
+    <>
+        <Space style={{ marginBottom: 16 }}>
+          {scope === 'general' && <Select
             placeholder="筛选场景"
             allowClear
             style={{ width: 140 }}
@@ -168,16 +181,14 @@ export default function ConversationList() {
               label: v.label,
               value: k,
             }))}
-          />
+          />}
           <Button icon={<ReloadOutlined />} onClick={fetchConversations}>
             刷新
           </Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
+          {scope === 'general' && <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
             新建对话
-          </Button>
+          </Button>}
         </Space>
-      }
-    >
       <Table
         rowKey="id"
         columns={columns}
@@ -195,6 +206,6 @@ export default function ConversationList() {
           },
         }}
       />
-    </Card>
+    </>
   );
 }

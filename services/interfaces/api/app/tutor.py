@@ -6,7 +6,7 @@ import json
 from contextlib import asynccontextmanager
 from pathlib import PurePath
 from uuid import UUID, uuid4
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 import structlog
 from fastapi import APIRouter, Depends, File, Header, Query, UploadFile
@@ -175,11 +175,12 @@ async def list_conversations(
     user: CurrentUser,
     svc: TutorSvc,
     scene: Optional[str] = Query(None),
+    scope: Literal["general", "lesson"] = "general",
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ):
     items, total = await svc.list_conversations(
-        student_id=user.sub, scene=scene,
+        student_id=user.sub, scene=scene, scope=scope,
         page=page, page_size=page_size,
     )
     data = [ConversationOut.model_validate(c).model_dump() for c in items]

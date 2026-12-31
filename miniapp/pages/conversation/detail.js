@@ -49,8 +49,8 @@ Page({
       if (this.query && options.selected !== undefined) this.query += '&selected=' + encodeURIComponent(options.selected);
       this.lookup();
     } else {
-      this.setData({ id: options.id || '' });
-      this.loadData();
+      this.historyId = options.id;
+      this.lookup();
     }
     this.loadVoiceSetting();
   },
@@ -58,23 +58,30 @@ Page({
   async lookup() {
     this.setData({ loadingPoint: true, lookupError: '' });
     try {
-      const topic = await request({ url: this.pointUrl });
+      const topic = await request({ url: this.historyId
+        ? '/app/tutor/conversations/' + encodeURIComponent(this.historyId) : this.pointUrl });
       if (this.closed) return;
-      this.setData({ id: topic.id || '', pointTitle: topic.title, prompts: [this.query ? '这一步为什么' : '讲给我听', '举个例子', '考考我'] });
+      if (this.historyId && topic.lesson_point_id) {
+        this.pointUrl = '/app/content/knowledge-points/' + encodeURIComponent(topic.lesson_point_id) + '/conversation';
+      }
+      this.setData({ id: topic.id || '', pointTitle: this.pointUrl ? topic.title : '',
+        prompts: [this.query ? '这一步为什么' : '讲给我听', '举个例子', '考考我'] });
       await this.loadData(Math.max(1, Math.ceil((topic.message_count || 0) / 100)));
     } catch (err) {
-      if (!this.closed) this.setData({ lookupError: err.message || '请确认年级后重试' });
+      if (!this.closed) this.setData({ lookupError: err.message || '会话加载失败' });
     } finally {
       if (!this.closed) this.setData({ loadingPoint: false });
     }
   },
 
   restart() {
-    if (this.data.sending || this.data.recording) return;
+    if (this.data.sending || this.data.recording || this.data.loadingPoint || this.data.fetchingEarlier) return;
+    this.historyId = null;
+    this.query = '';
     this.openKey = null;
     this.fresh = true;
     this.pendingSend = null;
-    this.setData({ messages: [], id: '', input: '' });
+    this.setData({ messages: [], id: '', input: '', earlierPage: 0, prompts: ['讲给我听', '举个例子', '考考我'] });
   },
 
   async ensureConversation() {
@@ -102,23 +109,24 @@ Page({
     }
   },
 
-  async loadData(page = 1) {
+  async loadEarlier() {
+    if (!this.data.earlierPage || this.data.fetchingEarlier || this.data.sending) return;
+    this.setData({ fetchingEarlier: true });
+    try { await this.loadData(this.data.earlierPage, true); }
+    catch (err) { wx.showToast({ title: '更早消息加载失败', icon: 'none' }); }
+    finally { if (!this.closed) this.setData({ fetchingEarlier: false }); }
+  },
+
+  async loadData(page = 1, prepend = false) {
     if (!this.data.id) return;
-    try {
-      const data = await request({
-        url: `/app/tutor/conversations/${this.data.id}/messages`,
-        data: { page, page_size: 100 }
-      });
-      let messages = data.items || [];
-      if (page > 1 && messages.length < 20) {
-        const earlier = await request({ url: '/app/tutor/conversations/' + this.data.id + '/messages',
-          data: { page: page - 1, page_size: 100 } });
-        messages = earlier.items.concat(messages).slice(-100);
-      }
-      if (!this.closed) this.setData({ messages }, this.scrollToBottom);
-    } catch (err) {
-      wx.showToast({ title: err.message || '加载失败', icon: 'none' });
-    }
+    const data = await request({
+      url: `/app/tutor/conversations/${this.data.id}/messages`,
+      data: { page, page_size: 100 }
+    });
+    if (this.closed) return;
+    const items = data.items || [];
+    this.setData({ messages: prepend ? items.concat(this.data.messages) : items, earlierPage: page - 1 },
+      prepend ? undefined : this.scrollToBottom);
   },
 
   async loadVoiceSetting() {
@@ -252,7 +260,7 @@ Page({
         .concat(result.user_message, result.assistant_message);
       this.setData({ messages: nextMessages }, this.scrollToBottom);
       this.maybeAutoPlay(result.assistant_message);
-      if (/以后|今后|记住|近期目标/.test(text)) void this.offerPreference();
+      if (!this.pointUrl && /以后|今后|记住|近期目标/.test(text)) void this.offerPreference();
     } catch (err) {
       wx.showToast({ title: err.message || '发送失败', icon: 'none' });
       this.setData({

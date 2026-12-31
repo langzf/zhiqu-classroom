@@ -1,5 +1,7 @@
 # 知趣课堂微信小程序
 
+[会话](pages/chat/index.js)按普通问答和知识点答疑分页。点历史记录按 ID 续聊，点教材中的问 AI 续聊最近一段。知识点答疑不触发偏好建议。
+
 学习 → [教材与知识点](pages/lessons/index.js) → 章节 → 问 AI / 分步讲解。复用文字及语音会话，按知识点续聊；自测只即时反馈，关联练习仅展示本人已分配的审核题。需先更新后端，管理员设置学生年级。运行 `node --test scripts/tests/miniapp-lessons.test.cjs scripts/tests/miniapp-send.test.cjs`。真机检查录音、切换步骤停止播放、返回时保留进度、与 H5 续聊。
 
 「学习 → 单选练习」使用与 H5 相同的答题接口，仅提交选项序号，提交后可查看答案与解析。页面逻辑回归：`node --test scripts/tests/miniapp-practice.test.cjs`。发布前用真机核对多行题干、重复点击及重新进入已答题。

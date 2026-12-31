@@ -1,0 +1,24 @@
+.chat-scopes {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: #e9eef5;
+  border-radius: 8px;
+  margin: 16px 0;
+}
+.chat-scopes button {
+  flex: 1;
+  min-height: 40px;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  color: #47576c;
+  background: transparent;
+  cursor: pointer;
+}
+.chat-scopes button[aria-pressed=true] {
+  background: white;
+  color: #1856b6;
+  font-weight: 600;
+  box-shadow: 0 1px 3px #253d6014;
+}

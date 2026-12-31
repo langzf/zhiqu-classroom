@@ -1,5 +1,7 @@
 # 知趣课堂 - 后端服务
 
+会话列表按 `scope=general|lesson` 分页，默认普通问答。仅服务端写入的 context.lesson_point 标记知识点答疑，响应公开 lesson_point_id，不暴露创建幂等键。学生列表与历史受本人、教材年级及知识点归属约束。答疑只加载该段消息，不读写普通学科偏好；后台不得向答疑会话发消息。
+
 > 模块化单体，FastAPI + SQLAlchemy 2.0 async
 
 ## 知识点讲解与直问

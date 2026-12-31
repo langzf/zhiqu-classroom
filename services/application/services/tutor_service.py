@@ -88,7 +88,8 @@ class TutorService:
         self.lesson_context = ""
 
     def _subject(self, conv):
-        if not self.is_student or not available(self.student_id):
+        # Lesson threads use their own transcript, never cross-chat preferences or jobs.
+        if not self.is_student or not available(self.student_id) or (conv.context or {}).get("lesson_point"):
             return None
         return TutorContext.from_stored(conv.context).get("subject")
 
@@ -132,7 +133,7 @@ class TutorService:
         )
         return conv
 
-    async def get_conversation(self, conversation_id: str) -> Conversation:
+    async def get_conversation(self, conversation_id: str, *, for_send: bool = False) -> Conversation:
         """获取会话（不含消息列表）"""
         stmt = select(Conversation).options(noload(Conversation.messages)).where(
             Conversation.id == conversation_id,
@@ -144,16 +145,21 @@ class TutorService:
         conv = result.scalar_one_or_none()
         if not conv:
             raise NotFoundError("conversation", conversation_id)
+        if for_send and (self.lesson_step or (conv.context or {}).get("lesson_point")):
+            if not self.is_student:
+                raise ForbiddenError()
+            from application.services.lessons import ground
+            self.lesson_context = await ground(self.db, self.student_id, conv, self.lesson_step)
+        elif self.student_id and (conv.context or {}).get("lesson_point"):
+            if not self.is_student:
+                raise ForbiddenError()
+            from application.services.lessons import bound_point
+            await bound_point(self.db, self.student_id, conv)
         return conv
 
     async def require_active(self, conversation_id: str) -> Conversation:
-        conv = await self.get_conversation(conversation_id)
         self.lesson_context = ""
-        if self.student_id and (self.lesson_step or (conv.context or {}).get("lesson_point")):
-            from application.services.lessons import ground
-            if not self.is_student:
-                raise ForbiddenError()
-            self.lesson_context = await ground(self.db, self.student_id, conv, self.lesson_step)
+        conv = await self.get_conversation(conversation_id, for_send=True)
         if conv.status != "active":
             raise ValidationError(f"会话状态 {conv.status}，无法发送消息")
         return conv
@@ -165,6 +171,7 @@ class TutorService:
         status: str = "active",
         page: int = 1,
         page_size: int = 20,
+        scope: str = "general",
     ) -> tuple[list[Conversation], int]:
         """会话列表（分页），管理后台可查看所有学生的会话"""
         base = select(Conversation).options(noload(Conversation.messages)).where(
@@ -175,6 +182,18 @@ class TutorService:
             student_id = self.student_id
         if student_id is not None:
             base = base.where(Conversation.student_id == student_id)
+        point = Conversation.context["lesson_point"].astext
+        if scope == "lesson":
+            base = base.where(point.is_not(None))
+            if self.student_id is not None:
+                if not self.is_student:
+                    return [], 0
+                from application.services.lessons import visible_threads
+                base = base.where(await visible_threads(self.db, self.student_id))
+        elif scope == "general":
+            base = base.where(point.is_(None))
+        else:
+            raise ValidationError("无效的会话类型")
         if scene:
             base = base.where(Conversation.scene == scene)
 
@@ -184,7 +203,7 @@ class TutorService:
 
         # items
         items_stmt = (
-            base.order_by(Conversation.updated_at.desc())
+            base.order_by(Conversation.updated_at.desc(), Conversation.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         )

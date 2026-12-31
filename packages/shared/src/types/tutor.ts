@@ -18,6 +18,7 @@ export const SCENE_LABELS: Record<ConversationScene, string> = {
 /** 对话 (后端 ConversationOut) */
 export interface Conversation {
   id: string;
+  lesson_point_id?: string | null;
   student_id: string;
   title: string;
   scene: ConversationScene;

@@ -76,6 +76,54 @@ async def test_admin_preview_is_read_only_and_published_only(api, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_ordinary_and_lesson_threads_are_independent(api, monkeypatch):
+    client, db, actor, other, admin = api
+    root, _, kp = await setup(api, monkeypatch)
+    url = "app/tutor/conversations"
+    student = actor.sub
+    hint = {"subject": "math", "knowledge_point_ids": [str(kp.id)]}
+    normal = (await client.post(url, json={"title": kp.title, "scene": "concept_explain",
+                                          "context": hint})).json()["data"]["id"]
+    plain = (await client.post(url, json={})).json()["data"]["id"]
+    assert (await client.post(url, json={"context": {"lesson_point": str(kp.id)}})).status_code == 422
+    assert not (await client.get(root + "/conversation")).json()["data"]["id"]
+    first, second = [(await client.post(root + "/conversation", json={
+        "request_id": str(uuid4()), "restart": True})).json()["data"]["id"] for _ in range(2)]
+    assert first != second
+    general = (await client.get(url)).json()["data"]
+    assert general["total"] == 2 and {x["id"] for x in general["items"]} == {normal, plain}
+    assert (await client.get(url + "?scope=general&scene=exploration")).json()["data"]["total"] == 1
+    pages = [(await client.get(url, params={"scope": "lesson", "page_size": 1, "page": i})).json()["data"]
+             for i in (1, 2)]
+    assert all(p["total"] == 2 and p["items"][0]["lesson_point_id"] == str(kp.id) for p in pages)
+    assert {p["items"][0]["id"] for p in pages} == {first, second}
+    assert (await client.get(url + "?scope=invalid")).status_code == 422
+    svc = TutorService(db, student_id=student, is_student=True)
+    topic = await svc.require_active(first)
+    assert svc.lesson_context and svc._subject(topic) is None and svc._memory_reader(topic, None) is None
+    ordinary = await svc.require_active(normal)
+    assert not svc.lesson_context and svc._subject(ordinary) == "math"
+    assert (await client.get(root + "/conversation")).json()["data"]["id"] == second
+    actor.sub = other
+    assert not (await client.get(url + "?scope=lesson")).json()["data"]["total"]
+    assert (await client.get(url + "/" + first + "/messages")).status_code == 404
+    actor.sub, actor.role = admin, "admin"
+    management = "admin/tutor/conversations"
+    assert (await client.get(management)).json()["data"]["total"] == 2
+    assert (await client.get(management + "?scope=lesson")).json()["data"]["total"] == 2
+    assert (await client.post(management + "/" + first + "/messages", json={"content": "hi"})).status_code == 403
+    actor.sub, actor.role = student, "student"
+    assert (await client.delete(url + "/" + second)).status_code == 200
+    assert (await client.get(root + "/conversation")).json()["data"]["id"] == first
+    profile = await db.scalar(select(StudentProfile).where(StudentProfile.user_id == student))
+    profile.grade = "grade_2"
+    await db.flush()
+    assert not (await client.get(url + "?scope=lesson")).json()["data"]["total"]
+    assert (await client.get(url + "/" + first + "/messages")).status_code == 404
+    assert (await client.get(url)).json()["data"]["total"] == 2
+
+
+@pytest.mark.asyncio
 async def test_direct_questions_without_lesson(api, monkeypatch):
     client, db, actor, other, _ = api
     root, jobs, kp = await setup(api, monkeypatch)
@@ -185,10 +233,12 @@ async def test_question_prompt_step_and_replay(api, monkeypatch):
     prompts = []
 
     async def stream(**kwargs):
+        assert kwargs["memory_reader"] is None
         prompts.append(kwargs["system_prompt"])
         yield SimpleNamespace(delta="先从左数。", usage=None)
 
     async def chat(**kwargs):
+        assert kwargs["memory_reader"] is None
         prompts.append(kwargs["system_prompt"])
         return SimpleNamespace(content="看看一共有多少。", total_tokens=8, model_name="mock")
 

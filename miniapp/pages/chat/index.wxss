@@ -1,3 +1,8 @@
+.scopes { display: flex; padding: 8rpx; border-radius: 16rpx; background: #e9eef5; margin-bottom: 24rpx; }
+.scopes button { flex: 1; background: transparent; color: #47576c; font-size: 28rpx; line-height: 80rpx; border-radius: 12rpx; }
+.scopes button::after { border: 0; }
+.scopes .selected { background: #fff; color: #1856b6; font-weight: 600; }
+
 .top-row {
   display: flex;
   align-items: center;

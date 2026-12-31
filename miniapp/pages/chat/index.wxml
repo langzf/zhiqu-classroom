@@ -1,5 +1,9 @@
 <view class="page">
-  <view class="top-row">
+  <view class="scopes">
+    <button class="{{scope === 'general' ? 'selected' : ''}}" data-scope="general" bindtap="selectScope">普通问答</button>
+    <button class="{{scope === 'lesson' ? 'selected' : ''}}" data-scope="lesson" bindtap="selectScope">知识点答疑</button>
+  </view>
+  <view class="top-row" wx:if="{{scope === 'general'}}">
     <view class="section-title">会话</view>
     <picker wx:if="{{subjects.length && (!methods.length || !methods[methodIndex].subject)}}" range="{{subjects}}" range-key="label" value="{{selectedSubject}}"
             disabled="{{creating}}" bindchange="selectSubject">
@@ -7,7 +11,7 @@
     </picker>
     <button class="new-btn" loading="{{creating}}" disabled="{{creating || (grades.length && !gradeIndex)}}" bindtap="createConversation">新对话</button>
   </view>
-  <view class="top-row" wx:if="{{methods.length}}">
+  <view class="top-row" wx:if="{{scope === 'general' && methods.length}}">
     <picker range="{{methods}}" range-key="title" value="{{methodIndex}}" disabled="{{creating}}" bindchange="selectMethod">
       <view class="subject-choice">{{methods[methodIndex].title}} ▾</view>
     </picker>
@@ -16,8 +20,9 @@
     </picker>
   </view>
 
-  <view wx:if="{{loading}}" class="empty">加载中...</view>
-  <view wx:elif="{{conversations.length === 0}}" class="empty card">还没有会话，开始第一次提问吧</view>
+  <view wx:if="{{loading && !conversations.length}}" class="empty">加载中...</view>
+  <view wx:elif="{{failed && !conversations.length}}" class="empty" bindtap="onPullDownRefresh">加载失败，重试</view>
+  <view wx:elif="{{conversations.length === 0}}" class="empty card">{{scope === 'lesson' ? '暂无知识点答疑记录' : '还没有会话，开始第一次提问吧'}}</view>
   <view wx:else>
     <view wx:for="{{conversations}}" wx:key="id" class="conv card" bindtap="openConversation" data-id="{{item.id}}">
       <view class="conv-title">{{item.title || '新对话'}}</view>
@@ -26,5 +31,6 @@
         <text>{{item.timeText}}</text>
       </view>
     </view>
+    <view wx:if="{{hasMore}}" class="empty" bindtap="onReachBottom">{{loading ? '加载中...' : '加载更多'}}</view>
   </view>
 </view>

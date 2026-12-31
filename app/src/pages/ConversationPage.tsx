@@ -12,19 +12,27 @@ import './ChapterDetailPage.css';
 import './ConversationPage.css';
 
 export function Component() {
-  const { id: routeId, pointId } = useParams();
+  const { id, pointId } = useParams();
+  return <Thread key={pointId ? 'point:' + pointId : 'chat:' + id} routeId={id} entryPoint={pointId} />;
+}
+
+function Thread({ routeId, entryPoint }: { routeId?: string; entryPoint?: string }) {
   const [id, setId] = useState(routeId);
   const [pointTitle, setPointTitle] = useState('');
   const [params] = useSearchParams();
   const [lookupError, setLookupError] = useState('');
   const restart = useRef(false);
   const opening = useRef(createTraceContext().traceId);
-  const stepQuery = useRef(pointId && params.has('version') && params.has('step')
+  const stepQuery = useRef(entryPoint && params.has('version') && params.has('step')
     ? '?' + new URLSearchParams({version: params.get('version')!, step: params.get('step')!,
       ...(params.has('selected') ? {selected: params.get('selected')!} : {}) }) : '');
   const navigate = useNavigate();
   const [conv, setConv] = useState<Conversation | null>(null);
+  const pointId = entryPoint || conv?.lesson_point_id;
   const [messages, setMessages] = useState<Message[]>([]);
+  const [earlierPage, setEarlierPage] = useState(0);
+  const [fetchingEarlier, setFetchingEarlier] = useState(false);
+  const prepend = useRef(false);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
@@ -46,20 +54,20 @@ export function Component() {
   useEffect(() => {
     let live = true;
     async function load() {
-      const topic = pointId ? await pointChat(pointId) : null;
+      const topic = entryPoint ? await pointChat(entryPoint) : null;
       if (!live) return;
       const id = topic?.id || routeId;
       setId(id);
       setPointTitle(topic?.title || '');
       if (!id) return;
-      const page = Math.max(1, Math.ceil((topic?.message_count || 0) / 100));
-      const [c, paginated] = await Promise.all([getConversation(id), listMessages(id, { page, page_size: 100 })]);
-      if (page > 1 && paginated.items.length < 20) {
-        const earlier = await listMessages(id, { page: page - 1, page_size: 100 });
-        paginated.items = [...earlier.items, ...paginated.items].slice(-100);
-      }
+      const c = await getConversation(id);
+      if (!live) return;
+      const page = Math.max(1, Math.ceil((c.message_count || 0) / 100));
+      const paginated = await listMessages(id, { page, page_size: 100 });
       if (live) {
+        setEarlierPage(page - 1);
         setConv(c);
+        if (!entryPoint && c.lesson_point_id) setPointTitle(c.title);
         if (!Array.isArray(paginated.items)) {
           reportTraceLog('error', 'frontend invalid messages payload', {
             path: `/conversation/${id}`,
@@ -77,11 +85,11 @@ export function Component() {
     }
     setLookupError('');
     load().catch(err => {
-      if (live) setLookupError(pointId ? pointError(err, '暂时无法打开知识点会话。') : '暂时无法打开对话。');
+      if (live) setLookupError(entryPoint ? pointError(err, '暂时无法打开知识点会话。') : '暂时无法打开对话。');
     })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-  }, [routeId, pointId]);
+  }, [routeId, entryPoint]);
 
   useEffect(() => {
     getVoiceSetting()
@@ -96,6 +104,7 @@ export function Component() {
   }, []);
 
   useEffect(() => {
+    if (prepend.current) { prepend.current = false; return; }
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, streamingText, sending]);
 
@@ -107,6 +116,18 @@ export function Component() {
       }
     };
   }, []);
+
+  async function loadEarlier() {
+    if (!id || !earlierPage || fetchingEarlier) return;
+    setFetchingEarlier(true);
+    try {
+      const older = await listMessages(id, { page: earlierPage, page_size: 100 });
+      prepend.current = true;
+      setMessages(items => [...older.items, ...items]);
+      setEarlierPage(earlierPage - 1);
+    } catch { setSendError('更早消息加载失败，请重试。'); }
+    finally { setFetchingEarlier(false); }
+  }
 
   async function playAssistantText(text: string, messageId: string) {
     if (!text.trim()) return;
@@ -236,7 +257,7 @@ export function Component() {
           created_at: new Date().toISOString(),
         };
         setMessages((prev) => [...prev, aiMsg]);
-        if (!fromVoice && /以后|今后|记住|近期目标/.test(text)) setSuggestionKey(requestKey);
+        if (!pointId && !fromVoice && /以后|今后|记住|近期目标/.test(text)) setSuggestionKey(requestKey);
         setStreamingText('');
         setSending(false);
         if (autoPlayVoice) {
@@ -272,10 +293,12 @@ export function Component() {
   return (
     <div className="conversation-page">
       <header className="conv-header">
-        <button className="back-btn" onClick={() => pointId ? navigate(-1) : navigate('/chat')}>返回</button>
+        <button className="back-btn" onClick={() => entryPoint ? navigate(-1) : navigate(pointId ? '/chat?scope=lesson' : '/chat', { replace: true })}>返回</button>
         <h1>{pointId ? '正在问：' + pointTitle : conv?.title || '对话'}</h1>
-        {pointId && id && <button disabled={sending || recording || transcribing} onClick={() => {
+        {pointId && id && <button disabled={sending || recording || transcribing || fetchingEarlier} onClick={() => {
           restart.current = true;
+          stepQuery.current = '';
+          setEarlierPage(0);
           opening.current = createTraceContext().traceId;
           setId(undefined); setMessages([]); setSendError(''); setInput(''); setSuggestionKey('');
           pendingSend.current = null; transcript.current = false;
@@ -283,6 +306,7 @@ export function Component() {
       </header>
 
       <div className="message-list">
+        {earlierPage > 0 && <button disabled={fetchingEarlier || sending} onClick={loadEarlier}>加载更早消息</button>}
         {safeMessages.length === 0 && (
           <div className="empty-hint">开始你的第一句提问吧</div>
         )}

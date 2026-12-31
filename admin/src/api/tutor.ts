@@ -9,9 +9,8 @@ export interface Conversation {
   student_id: string;
   scene: string;
   title: string | null;
-  knowledge_point_id: string | null;
-  context_snapshot: Record<string, unknown> | null;
-  is_active: boolean;
+  lesson_point_id: string | null;
+  status: string;
   message_count: number;
   created_at: string;
   updated_at: string;
@@ -38,6 +37,7 @@ export function createConversation(data: {
 }
 
 export function listConversations(params?: {
+  scope?: 'general' | 'lesson';
   scene?: string;
   page?: number;
   page_size?: number;

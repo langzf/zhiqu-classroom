@@ -1,15 +1,33 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { listConversations, createConversation, teachingOptions, type TeachingOption } from '@/api/tutor';
 import { Loading, Empty } from '@/components/Feedback';
 import type { Conversation } from '@zhiqu/shared';
 import { getChatSubjects } from '@/api/memory';
 import '@/components/MemorySettings.css';
+import './ChatPage.css';
 
 export function Component() {
+  const [params, setParams] = useSearchParams();
+  const lesson = params.get('scope') === 'lesson';
+  return <div style={{ padding: 'var(--spacing-lg)' }}>
+    <h2 style={{ fontSize: 'var(--font-xl)', fontWeight: 600 }}>AI 辅导</h2>
+    <nav className="chat-scopes" aria-label="会话类型">
+      <button aria-pressed={!lesson} onClick={() => setParams({}, { replace: true })}>普通问答</button>
+      <button aria-pressed={lesson} onClick={() => setParams({ scope: 'lesson' }, { replace: true })}>知识点答疑</button>
+    </nav>
+    <Threads key={String(lesson)} lesson={lesson} />
+  </div>;
+}
+
+function Threads({ lesson }: { lesson: boolean }) {
   const navigate = useNavigate();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [creating, setCreating] = useState(false);
   const [subjects, setSubjects] = useState<Record<string, string>>({});
   const [subject, setSubject] = useState('');
@@ -20,13 +38,25 @@ export function Component() {
   const needsGrade = !!skill?.grades.length;
 
   useEffect(() => {
+    if (lesson) return;
     getChatSubjects().then(setSubjects).catch(() => {});
     teachingOptions().then(setSkills).catch(() => {});
-    listConversations()
-      .then((res) => setConversations(res.items))
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, []);
+  }, [lesson]);
+
+  useEffect(() => {
+    let live = true;
+    setLoading(true);
+    setFailed(false);
+    listConversations({ scope: lesson ? 'lesson' : 'general', page, page_size: 20 })
+      .then(res => {
+        if (!live) return;
+        setTotal(res.total);
+        setConversations(previous => page === 1 ? res.items : [...previous, ...res.items]);
+      })
+      .catch(() => { if (live) setFailed(true); })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [lesson, page, retry]);
 
   const handleNew = async () => {
     if (creating || (needsGrade && !grade)) return;
@@ -47,12 +77,9 @@ export function Component() {
     setCreating(false);
   };
 
-  if (loading) return <Loading />;
-
   return (
-    <div style={{ padding: 'var(--spacing-lg)' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--spacing-lg)', flexWrap: 'wrap', gap: 8 }}>
-        <h2 style={{ fontSize: 'var(--font-xl)', fontWeight: 600 }}>AI 辅导</h2>
+    <>
+      {!lesson && <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--spacing-lg)', flexWrap: 'wrap', gap: 8 }}>
         {skills.length > 0 && (
           <select className="new-chat-subject" aria-label="教学方法" value={method} disabled={creating}
             onChange={event => { setMethod(event.target.value); setGrade(''); }}>
@@ -82,10 +109,10 @@ export function Component() {
         >
           {creating ? '创建中...' : '+ 新对话'}
         </button>
-      </div>
+      </div>}
 
-      {conversations.length === 0 ? (
-        <Empty text="还没有对话，开始第一次提问吧" icon="💬" />
+      {conversations.length === 0 && !loading && !failed ? (
+        <Empty text={lesson ? '暂无知识点答疑记录' : '还没有对话，开始第一次提问吧'} icon="💬" />
       ) : (
         conversations.map((conv) => (
           <div
@@ -100,7 +127,8 @@ export function Component() {
                   💬 {conv.title || '对话'}
                 </div>
                 <div style={{ fontSize: 'var(--font-xs)', color: 'var(--color-text-tertiary)' }}>
-                  {conv.scene === 'free_chat' ? '自由问答' :
+                  {lesson ? new Date(conv.updated_at).toLocaleString('zh-CN') + ' · ' + conv.message_count + ' 条消息' :
+                   conv.scene === 'free_chat' ? '自由问答' :
                    conv.scene === 'concept_explain' ? '概念讲解' :
                    conv.scene === 'homework_help' ? '作业辅导' :
                    conv.scene === 'review_guide' ? '复习引导' :
@@ -112,7 +140,9 @@ export function Component() {
           </div>
         ))
       )}
-    </div>
+      {loading ? <Loading /> : failed ? <button className="btn" onClick={() => setRetry(n => n + 1)}>加载失败，重试</button> :
+        conversations.length < total && <button className="btn" onClick={() => setPage(n => n + 1)}>加载更多</button>}
+    </>
   );
 }
 
