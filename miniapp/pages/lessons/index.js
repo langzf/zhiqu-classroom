@@ -8,8 +8,8 @@ Page({
     this.options = options;
     this.load();
   },
-  onHide() { this.stop(); },
-  onUnload() { this.closed = true; this.stop(); },
+  onHide() { this.stop(); this.stopDemo(); },
+  onUnload() { this.closed = true; this.stop(); this.stopDemo(); },
 
   async load() {
     const { book, chapter, point } = this.options;
@@ -59,7 +59,51 @@ Page({
     const step = lesson.steps[index] || null;
     const row = (step || lesson.quiz).row;
     const cells = row ? Array.from({ length: row.count }, (_, i) => i + 1) : [];
-    this.setData({ index, step, row: row || null, cells });
+    this.stopDemo();
+    this.setData({ index, step, row: row || null, cells, board: step && step.board || null,
+      turn: 0, game: false, done: false, hint: '', wrong: -1 });
+    if (step && step.board) this.focus(0);
+  },
+  focus(index) {
+    const card = this.data.board.cards[index];
+    const dots = Array.from({ length: card.count || 0 }, (_, i) => i);
+    this.setData({ focusIndex: index, card, dots, hint: '', wrong: -1 });
+  },
+  stopDemo() {
+    clearInterval(this.timer);
+    if (!this.closed && this.data.demo) this.setData({ demo: false });
+  },
+  demo() {
+    if (this.data.demo) return this.stopDemo();
+    this.setData({ game: false, demo: true, done: false, turn: 0 });
+    this.focus(0);
+    this.timer = setInterval(() => {
+      if (this.closed || this.data.focusIndex + 1 >= this.data.board.cards.length) return this.stopDemo();
+      this.focus(this.data.focusIndex + 1);
+    }, 2300);
+  },
+  challenge() {
+    this.stopDemo();
+    const order = this.data.board.cards.map((_, i) => i);
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    this.order = order;
+    this.setData({ game: true, done: false, turn: 0 });
+    this.focus(order[0]);
+  },
+  chooseCard(e) {
+    this.stopDemo();
+    const i = Number(e.currentTarget.dataset.index);
+    if (!this.data.game || this.data.done) return this.focus(i);
+    if (i !== this.data.focusIndex) {
+      const card = this.data.board.cards[i];
+      return this.setData({ wrong: i, hint: '再想想：' + card.label + ' · ' + card.caption });
+    }
+    const turn = this.data.turn + 1;
+    this.setData({ turn, done: turn === this.order.length, wrong: -1, hint: '' });
+    if (turn < this.order.length) this.focus(this.order[turn]);
   },
   async check(e) {
     if (this.data.checking) return;

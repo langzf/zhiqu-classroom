@@ -7,7 +7,8 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./tutor-reply": "./src/tutor-reply.tsx"
+    "./tutor-reply": "./src/tutor-reply.tsx",
+    "./lesson-board": "./src/lesson-board.tsx"
   },
   "scripts": {
     "build": "tsup src/index.ts --format esm,cjs --dts",

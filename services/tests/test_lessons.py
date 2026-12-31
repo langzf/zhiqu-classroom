@@ -12,7 +12,10 @@ from infrastructure.persistence.models import Chapter, Conversation, KnowledgePo
 from interfaces.schemas.lesson import Lesson
 
 
-STEP = {"title": "数一数", "text": "从左数第三个", "speech": "请从左边开始数。"}
+STEP = {"title": "数一数", "text": "从左数第三个", "speech": "请从左边开始数。",
+        "board": {"scene": "counters", "cards": [
+            {"label": "二", "count": 2, "caption": "两个点", "clue": "比一多一个"},
+            {"label": "三", "count": 3, "caption": "三个点", "clue": "比二多一个"}]}}
 LESSON = {"goal": "学习序数", "steps": [STEP, dict(STEP, title="试一试")], "summary": "先找方向",
           "quiz": {"question": "从右数星标是第几个？", "options": ["第2个", "第4个"], "correct": 1,
                    "row": {"count": 5, "marked": 2, "direction": "right"}, "feedback": ["换方向", "对了"]}}
@@ -298,6 +301,56 @@ def test_late_chapter_source_and_unsafe_output():
     with pytest.raises(ValueError):
         Lesson.model_validate(dict(LESSON, goal="<script>alert(1)</script>"))
     assert Lesson.model_validate(dict(LESSON, goal="3 < 5")).goal == "3 < 5"
+
+
+def test_lesson_board_constraints_and_legacy_versions():
+    from interfaces.schemas.lesson import Board
+    card = dict(label="天", caption="天空", clue="云在哪里", anchor="sky")
+    for second in (dict(card, label="地", clue="脚下"), dict(card, anchor="grass"),
+                   dict(card, label="人", clue="谁在说话", anchor="invalid")):
+        with pytest.raises(ValueError):
+            Board.model_validate(dict(scene="campus", cards=[card, second]))
+    old = {k: v for k, v in STEP.items() if k != "board"}
+    assert Lesson.model_validate(dict(LESSON, steps=[old, old])).steps[0].board is None
+
+
+@pytest.mark.asyncio
+async def test_first_reading_examples_roundtrip(api, monkeypatch):
+    import json
+    from pathlib import Path
+    client, db, actor, _, admin = api
+    root, _, kp = await setup(api, monkeypatch)
+    student = actor.sub
+    chapter = await db.get(Chapter, kp.chapter_id)
+    chapter.content_text = "天 地 人 你 我 他"
+    samples = json.loads((Path(__file__).parents[1] / "examples/first_reading.json").read_text(encoding="utf8"))
+    for i, example in enumerate(samples):
+        point = KnowledgePoint(id=uuid4(), title=example["title"], chapter_id=kp.chapter_id)
+        db.add(point)
+        await db.flush()
+        path = root.replace(str(kp.id), str(point.id))
+        actor.sub, actor.role = admin, "admin"
+        result = await client.post(path.replace("app/", "admin/") + "/lessons/save",
+                                   json={"lesson": example["lesson"], "evidence": example["evidence"]})
+        assert result.status_code == 200
+        actor.sub, actor.role = student, "student"
+        lesson = (await client.get(path + "/lesson")).json()["data"]["lesson"]
+        assert lesson["steps"][0]["board"]["scene"] == "campus" and "correct" not in lesson["quiz"]
+        assert all(s["speech"] for s in lesson["steps"])
+        if i:
+            assert lesson["steps"][0]["board"]["cards"][0]["anchor"] != lesson["steps"][1]["board"]["cards"][0]["anchor"]
+
+
+@pytest.mark.asyncio
+async def test_text_only_generation_kept_for_review(api, monkeypatch):
+    client, db, actor, _, admin = api
+    root, jobs, kp = await setup(api, monkeypatch)
+    actor.sub, actor.role = admin, "admin"
+    text = dict(LESSON, steps=[{k: v for k, v in STEP.items() if k != "board"}] * 2)
+    batch.ask.side_effect = [text, {"approved": True, "lesson": text, "evidence": "从左数"}]
+    await client.post(jobs, json={"point_ids": [str(kp.id)], "request_id": str(uuid4())})
+    assert await batch.process_one()
+    assert (await client.get(jobs)).json()["data"]["points"][0]["state"] == "review"
 
 
 @pytest.mark.asyncio

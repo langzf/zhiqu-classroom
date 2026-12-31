@@ -1,5 +1,7 @@
 # 知趣课堂微信小程序
 
+[互动课堂](pages/lessons/index.js)通过原生组件演示字卡、数量与校园插图，切换步骤及离开页面停止计时器。校园图与 Web 使用相同构图，替换时同步校对五个指向位置。发布需重新上传小程序。
+
 [会话](pages/chat/index.js)按普通问答和知识点答疑分页。点历史记录按 ID 续聊，点教材中的问 AI 续聊最近一段。知识点答疑不触发偏好建议。
 
 学习 → [教材与知识点](pages/lessons/index.js) → 章节 → 问 AI / 分步讲解。复用文字及语音会话，按知识点续聊；自测只即时反馈，关联练习仅展示本人已分配的审核题。需先更新后端，管理员设置学生年级。运行 `node --test scripts/tests/miniapp-lessons.test.cjs scripts/tests/miniapp-send.test.cjs`。真机检查录音、切换步骤停止播放、返回时保留进度、与 H5 续聊。

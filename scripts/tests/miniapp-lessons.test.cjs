@@ -43,3 +43,24 @@ test('point and self-test links carry only scoped IDs and the chosen index', asy
   page.practice();
   assert.equal(routes.pop(), '/pages/practice/index?point=point1');
 });
+
+test('role swap, lesson game feedback, replay and timer cleanup', () => {
+  const lesson = require('../../services/examples/first_reading.json')[1].lesson;
+  page.data.detail = { lesson };
+  page.showStep(0);
+  assert.equal(page.data.card.anchor, 'left');
+  page.demo();
+  page.showStep(1);
+  assert.equal(page.data.demo, false);
+  assert.equal(page.data.card.anchor, 'center');
+  page.challenge();
+  const pick = index => page.chooseCard({ currentTarget: { dataset: { index } } });
+  pick((page.data.focusIndex + 1) % 3);
+  assert.match(page.data.hint, /再想想/);
+  for (let i = 0; i < 3; i++) pick(page.data.focusIndex);
+  assert.equal(page.data.done, true);
+  page.challenge();
+  assert.equal(page.data.turn, 0);
+  page.showStep(3);
+  assert.equal(page.data.board, null);
+});

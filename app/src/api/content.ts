@@ -2,6 +2,7 @@ import type { ApiResponse, PaginatedData } from '@zhiqu/shared';
 import type { Textbook, Chapter, KnowledgePoint } from '@zhiqu/shared';
 import { client, unwrap, unwrapPaged, unwrapList } from './client';
 import { isAxiosError } from 'axios';
+import type { Board } from '@zhiqu/shared/lesson-board';
 
 /** ── 教材 ── */
 export function listTextbooks(params: { page?: number; page_size?: number; subject?: string; grade_range?: string } = {}) {
@@ -40,7 +41,7 @@ export interface PointDetail {
   id: string; title: string; description?: string; choices: number; preview: boolean;
   lesson: null | {
     version: string; goal: string; summary: string;
-    steps: { title: string; text: string; row?: CountRow }[];
+    steps: { title: string; text: string; row?: CountRow; board?: Board | null }[];
     quiz: { question: string; options: string[]; row?: CountRow };
   };
 }

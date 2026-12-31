@@ -6,6 +6,8 @@
 
 ## 知识点讲解与直问
 
+步骤允许使用 [Board](interfaces/schemas/lesson.py)：campus 为校园人物指认、cards 为概念配对、counters 为计数动画。标签、讲解和线索以纯文本传递，禁止外部 URL 与 HTML。自动发布要求教材依据、独立复核及至少一组互动卡片，旧版纯文字仍可读。两节人工示例见 [天地人](examples/first_reading.json)，不会自动导入。个人练习、语音与发布权限不变。
+
 - H5 章节列表和知识点详情返回 `preview`。有效管理员仅可通过详情 GET 预览简介和已发布的公开内容，不查询学生任务；自测提交、朗读和知识点会话仍限学生。回归见 [test_lessons.py](tests/test_lessons.py)。
 
 - 发布前备份数据库，执行 `alembic upgrade head` 至 `a3c72df47b21`（在 `f2b12e806da1` 上增加发布版唯一索引）。先发后端，再发管理端、H5、小程序。回退应用可保留索引和数据，勿清理版本。下文旧版本号为历史功能基线。

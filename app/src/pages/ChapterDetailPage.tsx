@@ -34,7 +34,7 @@ export function Component() {
         points.map((point, index) => <div key={point.id} className="point-line">
           <button className="point-link" onClick={() => open('/point/' + point.id)}>
             <span>{index + 1}</span>
-            <div>{point.title}<small>{point.has_lesson ? '看讲解' : '知识点简介'} <ChevronRight size={14} /></small></div>
+            <div>{point.title}<small>{point.has_lesson ? '进入课堂' : '简介 · 讲解尚未发布'} <ChevronRight size={14} /></small></div>
           </button>
           {!point.preview && <button className="point-ask" onClick={() => open('/point/' + point.id + '/ask')}>
             <MessageCircle size={17} />问 AI

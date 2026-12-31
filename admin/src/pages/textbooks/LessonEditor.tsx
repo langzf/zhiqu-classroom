@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Collapse, Drawer, Form, Input, Modal, Popconfirm, Select, Space, Spin, Typography, message } from 'antd';
+import { Alert, Button, Collapse, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Spin, Typography, message } from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { history, update, type Details, type Lesson, type Point, type Version } from '@/api/lessons';
 import { contentError } from '@/api/content';
 import PageSource from './PageSource';
+import { LessonBoard, type Board } from '@zhiqu/shared/lesson-board';
 
 const blankStep = { title: '', text: '', speech: '' };
 const required = [{ required: true, whitespace: true }];
@@ -46,7 +47,17 @@ export default function LessonEditor({ point, changed, onClose }: {
     if (values) {
       const { goal, steps, quiz, summary } = values;
       lesson = { goal, steps: steps.map((s: Lesson['steps'][number], i: number) =>
-        ({ ...s, row: version?.lesson.steps[i]?.row })), quiz: { ...quiz, row: version?.lesson.quiz.row }, summary };
+        ({ ...s, board: s.board?.scene ? s.board : null, row: version?.lesson.steps[i]?.row })),
+        quiz: { ...quiz, row: version?.lesson.quiz.row }, summary };
+      for (const { board } of lesson.steps) {
+        if (!board) continue;
+        const keys = board.scene === 'campus' ? ['label', 'clue', 'anchor'] as const : ['label', 'clue'] as const;
+        if (!board.cards || board.cards.length < 2 || keys.some(key =>
+          new Set(board.cards.map(card => card[key]?.trim())).size !== board.cards.length)) {
+          message.warning('每组至少两张卡片，标签、线索和指向位置不可重复');
+          return;
+        }
+      }
     }
     if (action === 'preview') { setPreview(lesson); return; }
     setBusy(true);
@@ -93,11 +104,12 @@ export default function LessonEditor({ point, changed, onClose }: {
       <Form.List name="steps">{(fields, ops) => <>
         {fields.map(({ key, name }) => <section key={key}>
           <Space><Typography.Title level={5}>第 {name + 1} 步</Typography.Title>
-            {fields.length > 2 && !version?.lesson.steps.some(s => s.row) && <Button aria-label="移除步骤" type="text"
+            {fields.length > 2 && !version?.lesson.steps.some(s => s.row || s.board) && <Button aria-label="移除步骤" type="text"
               icon={<DeleteOutlined />} onClick={() => ops.remove(name)} />}</Space>
           <Form.Item name={[name, 'title']} label="标题" rules={required}><Input maxLength={32} /></Form.Item>
           <Form.Item name={[name, 'text']} label="讲解" rules={required}><Input.TextArea autoSize maxLength={360} /></Form.Item>
           <Form.Item name={[name, 'speech']} label="朗读稿" rules={required}><Input.TextArea autoSize maxLength={360} /></Form.Item>
+          <BoardFields index={name} />
           <Diagram row={version?.lesson.steps[name]?.row} />
         </section>)}
         {fields.length < 5 && <Button icon={<PlusOutlined />} onClick={() => ops.add({ ...blankStep })}>增加步骤</Button>}
@@ -117,6 +129,41 @@ export default function LessonEditor({ point, changed, onClose }: {
   </Drawer>;
 }
 
+function BoardFields({ index }: { index: number }) {
+  const form = Form.useFormInstance();
+  const path = ['steps', index, 'board'];
+  const scene: Board['scene'] | undefined = Form.useWatch([...path, 'scene'], form);
+  return <>
+    <Form.Item name={[index, 'board', 'scene']} label="互动演示与配对游戏">
+      <Select placeholder="无演示" allowClear options={[
+        { value: 'campus', label: '校园看图指认' }, { value: 'counters', label: '计数演示' },
+        { value: 'cards', label: '概念配对' },
+      ]} onChange={value => {
+        const cards = form.getFieldValue([...path, 'cards']) || [{}, {}];
+        form.setFieldValue([...path, 'cards'], value ? cards.map(({ label, caption, clue }: Board['cards'][number]) =>
+          ({ label, caption, clue })) : undefined);
+      }} />
+    </Form.Item>
+    {scene && <Form.List name={[index, 'board', 'cards']}>{(fields, ops) => <>
+      {fields.map(({ name, key }) => <Space key={key} wrap align="start">
+        <Form.Item name={[name, 'label']} label="标签" rules={required}><Input style={{ width: 90 }} maxLength={scene === 'campus' ? 3 : 12} /></Form.Item>
+        <Form.Item name={[name, 'caption']} label="讲解" rules={required}><Input maxLength={32} /></Form.Item>
+        <Form.Item name={[name, 'clue']} label="游戏线索" rules={required}><Input maxLength={56} /></Form.Item>
+        {scene === 'campus' && <Form.Item name={[name, 'anchor']} label="指向" rules={required}>
+          <Select style={{ width: 114 }} options={Object.entries({
+            sky: '蓝天', grass: '草地', left: '黄衣女孩', center: '蓝衣男孩', right: '抱球男孩',
+          }).map(([value, label]) => ({ value, label }))} />
+        </Form.Item>}
+        {scene === 'counters' && <Form.Item name={[name, 'count']} label="圆点数量" rules={[{ required: true }]}>
+          <InputNumber min={1} max={10} precision={0} />
+        </Form.Item>}
+        {fields.length > 2 && <Button aria-label="移除卡片" icon={<DeleteOutlined />} onClick={() => ops.remove(name)} />}
+      </Space>)}
+      {fields.length < 4 && <Button icon={<PlusOutlined />} onClick={() => ops.add({})}>增加卡片</Button>}
+    </>}</Form.List>}
+  </>;
+}
+
 function Diagram({ row }: { row: Lesson['quiz']['row'] | undefined }) {
   if (!row) return null;
   return <p>{row.direction === 'left' ? '从左数' : '从右数'}：
@@ -129,6 +176,7 @@ function LessonPreview({ lesson, close }: { lesson: Lesson; close: () => void })
     <p>{lesson.goal}</p>
     {lesson.steps.map((step, i) => <section key={i}>
       <Typography.Title level={5}>{i + 1}. {step.title}</Typography.Title>
+      {step.board && <LessonBoard board={step.board} />}
       <Diagram row={step.row} />
       <p>{step.text}</p>
     </section>)}

@@ -1,4 +1,5 @@
 import { client, unwrap } from './client';
+import type { Board } from '@zhiqu/shared/lesson-board';
 
 export interface Point {
   id: string; title: string; chapter_id: string; chapter: string; page?: number;
@@ -11,7 +12,7 @@ export interface Catalog { points: Point[]; job: Job }
 interface Row { count: number; direction: 'left' | 'right'; marked: number }
 export interface Lesson {
   goal: string; summary: string;
-  steps: { title: string; text: string; speech: string; row?: Row | null }[];
+  steps: { title: string; text: string; speech: string; row?: Row | null; board?: Board | null }[];
   quiz: { question: string; options: string[]; feedback: string[]; correct: number; row?: Row | null };
 }
 export interface Version {

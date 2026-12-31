@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, MessageCircle, Volume2, Square, Star } from 'luc
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { pointLesson, pointError, lessonAudio, checkAnswer, type PointDetail, type CountRow } from '@/api/content';
 import ChoiceList from '@/components/ChoiceList';
+import { LessonBoard } from '@zhiqu/shared/lesson-board';
 import './ChapterDetailPage.css';
 
 function Diagram({ row }: { row?: CountRow }) {
@@ -103,6 +104,7 @@ export function Component() {
             <button key={i} aria-current={index === i ? 'step' : undefined} onClick={() => go(i)}>{title}</button>)}</nav>
           <h2>{step?.title || '随堂自测'}</h2>
           {step ? <>
+            {step.board && <LessonBoard key={lesson.version + index} board={step.board} />}
             <Diagram row={step.row} /><p>{step.text}</p>
             {!data.preview && <button onClick={listen}>{audio ? <Square size={16} /> : <Volume2 size={18} />}
               {audio === 'playing' ? '停止' : audio ? '加载中' : '听讲解'}</button>}

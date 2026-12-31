@@ -14,6 +14,27 @@
         <button class="{{!step ? 'active' : ''}}" data-index="{{detail.lesson.steps.length}}" bindtap="move">自测</button>
       </view>
       <view class="title">{{step ? step.title : '随堂自测'}}</view>
+      <view wx:if="{{board}}" class="board">
+        <view wx:if="{{board.scene === 'campus'}}" class="campus">
+          <image src="./campus.jpg" mode="aspectFill" />
+          <view class="pin pin-{{card.anchor}}">{{game && !done ? '?' : card.label}}</view>
+        </view>
+        <view wx:if="{{board.scene === 'counters'}}" class="dots">
+          <view wx:for="{{dots}}" wx:key="*this" style="animation-delay:{{index * 130}}ms"></view>
+        </view>
+        <view class="prompt" wx:if="{{done}}">全部配对成功！</view>
+        <view class="prompt" wx:elif="{{game}}">{{turn ? '答对了！' : ''}}{{turn+1}}/{{board.cards.length}} · {{card.clue}}</view>
+        <view class="prompt" wx:else>{{card.label}} · {{card.caption}}</view>
+        <view class="choices">
+          <button wx:for="{{board.cards}}" wx:key="label" data-index="{{index}}" bindtap="chooseCard"
+            class="word {{game && !done ? (wrong === index ? 'miss' : '') : (focusIndex === index ? 'focus' : '')}}">{{item.label}}</button>
+        </view>
+        <view wx:if="{{hint}}">{{hint}}</view>
+        <view class="choices">
+          <button size="mini" bindtap="demo">{{demo ? '暂停' : game ? '回看演示' : '播放演示'}}</button>
+          <button size="mini" class="active" bindtap="challenge">{{game ? '再玩一次' : '玩配对'}}</button>
+        </view>
+      </view>
       <view wx:if="{{row}}" class="diagram">
         <text wx:if="{{row.direction === 'left'}}">→</text>
         <view wx:for="{{cells}}" wx:key="*this" class="cell {{item === row.marked ? 'marked' : ''}}">{{item === row.marked ? '★' : ''}}</view>
@@ -43,7 +64,7 @@
     <view class="line" wx:for="{{items}}" wx:key="id">
       <view class="name" bindtap="open" data-id="{{item.id}}">
         <view>{{item.title}}</view>
-        <view wx:if="{{next === 'point'}}" class="hint">{{item.has_lesson ? '看讲解' : '知识点简介'}} ›</view>
+        <view wx:if="{{next === 'point'}}" class="hint">{{item.has_lesson ? '进入课堂' : '简介 · 讲解尚未发布'}} ›</view>
       </view>
       <button wx:if="{{next === 'point'}}" size="mini" bindtap="ask" data-id="{{item.id}}">问 AI</button>
       <text wx:else bindtap="open" data-id="{{item.id}}">›</text>

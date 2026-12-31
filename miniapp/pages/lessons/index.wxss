@@ -13,3 +13,22 @@ button::after {border:0;}
 .diagram {background:#ecf7f5;gap:6rpx;padding:36rpx 8rpx;justify-content:center;margin-bottom:24rpx;}
 .cell {display:flex;align-items:center;justify-content:center;width:7vw;height:7vw;border-radius:50%;background:#188177;}
 .marked {background:#ffc44e;color:#5a3800;}
+.board {background:#eef7f7;text-align:center;border-radius:16rpx;overflow:hidden;margin-bottom:20rpx;color:#113d49;}
+.campus {position:relative;padding-top:66.67%;}
+.campus image {width:100%;height:100%;position:absolute;top:0;left:0;}
+.pin {position:absolute;transform:translate(-50%,-100%);background:white;font-size:44rpx;font-weight:700;line-height:1.4;border-radius:12rpx;padding:6rpx 18rpx;transition:left .5s,top .5s;}
+.pin::after {content:"";position:absolute;left:50%;top:100%;border:14rpx solid transparent;border-top-color:white;margin-left:-14rpx;}
+.pin-left {top:29%;left:22%;}
+.pin-center {top:29%;left:50%;}
+.pin-right {top:29%;left:78%;}
+.pin-sky {top:22%;left:36%;}
+.pin-grass {top:91%;left:36%;}
+.choices {display:flex;flex-wrap:wrap;justify-content:center;gap:16rpx;padding:0 14rpx 18rpx;}
+.choices button {margin:0;max-width:100%;}
+.choices .word {background:white;font-size:40rpx;line-height:2;}
+.choices button.focus {background:#086961;color:white;}
+.choices button.miss {background:#ffedcb;color:#813800;}
+.prompt {padding:22rpx;font-weight:600;}
+.dots {display:flex;flex-wrap:wrap;width:400rpx;margin:20rpx auto;}
+.dots view {width:64rpx;height:64rpx;margin:8rpx;border-radius:50%;background:#087b70;animation:appear .3s both;}
+@keyframes appear {from {opacity:0;transform:scale(.6);} to {opacity:1;transform:scale(1);}}

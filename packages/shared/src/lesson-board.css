@@ -1,0 +1,23 @@
+.lesson-board { background: #eef7f7; border-radius: 8px; overflow: hidden; color: #113d49; text-align: center; margin: 12px auto; max-width: 540px; }
+.lesson-picture { position: relative; aspect-ratio: 3/2; background: center/cover url('./campus.jpg'); }
+.lesson-pin { position: absolute; transform: translate(-50%, -100%); min-width: 44px; max-width: 40%; padding: 4px 9px; border-radius: 8px; font: 700 24px/1.25 sans-serif; background: #fff; color: #164b76; box-shadow: 0 3px 10px #17496533; animation: pin-drop .45s ease-out; }
+.lesson-pin::after { content: ''; position: absolute; top: 100%; left: calc(50% - 8px); border: 8px solid transparent; border-top-color: white; }
+.pin-sky { top: 22%; left: 36%; }
+.pin-grass { top: 91%; left: 36%; }
+.pin-left { top: 30%; left: 22%; }
+.pin-center { top: 29%; left: 50%; }
+.pin-right { top: 29%; left: 78%; }
+.lesson-board .board-prompt { padding: 16px 12px 12px; font-size: 18px; font-weight: 600; line-height: 1.5; animation: board-reveal .4s ease-out; }
+.board-choices, .board-controls { display: flex; justify-content: center; gap: 8px; padding: 0 12px 12px; flex-wrap: wrap; }
+.lesson-board .board-choices button, .lesson-board .board-controls button { border: none; margin: 0; cursor: pointer; min-height: 44px; border-radius: 8px; padding: 6px 12px; font: inherit; background: white; color: #114458; overflow-wrap: anywhere; max-width: 100%; }
+.lesson-board .board-choices button { font-size: 22px; min-width: 54px; font-weight: 600; box-shadow: 0 2px #bedadc; }
+.lesson-board .board-choices .focus { background: #086961; color: white; }
+.lesson-board .board-choices .miss { background: #ffedcb; color: #813800; }
+.lesson-board .board-controls button { font-size: 15px; background: #d7edec; color: #075c5f; }
+.lesson-board .board-controls button:last-child { background: #2256c6; color: white; }
+.board-hint { padding: 0 12px 12px; color: #813800; }
+.lesson-dots { display: grid; grid-template-columns: repeat(5, 32px); justify-content: center; gap: 8px; padding-top: 18px; }
+.lesson-dots i { background: #087b70; border-radius: 50%; aspect-ratio: 1; animation: board-reveal .3s both; }
+@keyframes board-reveal { from { opacity: 0; transform: translateY(8px); } }
+@keyframes pin-drop { from { transform: translate(-50%, -135%) scale(.7); } 65% { transform: translate(-50%, -93%); } }
+@media (prefers-reduced-motion: reduce) { .lesson-board * { animation: none !important; } }

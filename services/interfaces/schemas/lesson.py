@@ -24,10 +24,40 @@ class Row(Block):
         return self
 
 
+class Card(Block):
+    label: str = Field(min_length=1, max_length=12)
+    caption: str = Field(min_length=1, max_length=32)
+    clue: str = Field(min_length=1, max_length=56)
+    anchor: Literal["sky", "grass", "left", "center", "right"] | None = None
+    count: int | None = Field(None, ge=1, le=10, strict=True)
+
+
+class Board(Block):
+    scene: Literal["campus", "cards", "counters"]
+    cards: list[Card] = Field(min_length=2, max_length=4)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        for key in ("label", "clue"):
+            if len({getattr(c, key) for c in self.cards}) != len(self.cards):
+                raise ValueError("配对标签和线索不能重复")
+        if self.scene == "campus" and len({c.anchor for c in self.cards}) != len(self.cards):
+            raise ValueError("场景位置不能重叠")
+        for card in self.cards:
+            if self.scene == "campus" and len(card.label) > 3:
+                raise ValueError("校园图示标签不能超过三个字")
+            if (card.anchor is not None) != (self.scene == "campus"):
+                raise ValueError("校园场景必须标明指向，其他场景不使用指向")
+            if (card.count is not None) != (self.scene == "counters"):
+                raise ValueError("计数场景须填写数量，其他场景不使用数量")
+        return self
+
+
 class Step(Block):
     title: str = Field(min_length=1, max_length=32)
     text: Line
     speech: Line
+    board: Board | None = None
     row: Row | None = None
 
 
