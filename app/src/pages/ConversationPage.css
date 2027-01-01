@@ -1,3 +1,11 @@
+.conversation-page .voice-status {
+  padding: 8px 16px;
+  text-align: center;
+  color: #354daa;
+  background: #eef2ff;
+  font-size: 14px;
+}
+
 .conversation-page .send-error {
   padding: 8px 16px;
   background: #fff2ed;
@@ -125,6 +133,10 @@
 }
 
 .input-bar .voice-btn {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   width: 42px;
   padding: 10px 0;
   background: #fff;

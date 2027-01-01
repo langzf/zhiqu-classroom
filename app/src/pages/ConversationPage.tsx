@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { getConversation, listMessages, sendMessageStream } from '@/api/tutor';
-import { getVoiceSetting, synthesizeSpeech, transcribeAudio } from '@/api/voice';
+import { getVoiceSetting, synthesizeSpeech } from '@/api/voice';
 import { createTraceContext, reportTraceLog } from '@/api/trace';
 import type { Conversation, Message } from '@zhiqu/shared';
 import { TutorReply } from '@zhiqu/shared/tutor-reply';
 import { MemorySettings } from '@/components/MemorySettings';
 import { pointChat, pointError } from '@/api/content';
-import { Mic, Square, Send, LoaderCircle } from 'lucide-react';
+import { useVoiceInput } from './useVoiceInput';
+import { Mic, Send, LoaderCircle } from 'lucide-react';
 import './ChapterDetailPage.css';
 import './ConversationPage.css';
 
@@ -41,14 +42,14 @@ function Thread({ routeId, entryPoint }: { routeId?: string; entryPoint?: string
   const [streamingText, setStreamingText] = useState('');
   const [voiceProfileId, setVoiceProfileId] = useState<string | null>(null);
   const [autoPlayVoice, setAutoPlayVoice] = useState(false);
-  const [recording, setRecording] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const pendingSend = useRef<{ id: string; text: string; key: string; transcript: boolean } | null>(null);
   const transcript = useRef(false);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
+  const { button, status, recording, transcribing } = useVoiceInput(sending, text => {
+    transcript.current = true;
+    setInput(prev => prev ? `${prev} ${text}` : text);
+  }, setSendError);
   const audioUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -110,7 +111,6 @@ function Thread({ routeId, entryPoint }: { routeId?: string; entryPoint?: string
 
   useEffect(() => {
     return () => {
-      mediaRecorderRef.current?.stream.getTracks().forEach((track) => track.stop());
       if (audioUrlRef.current) {
         URL.revokeObjectURL(audioUrlRef.current);
       }
@@ -146,52 +146,6 @@ function Thread({ routeId, entryPoint }: { routeId?: string; entryPoint?: string
       console.error('play voice failed', err);
       setSendError('朗读失败，请稍后重试。');
       setSpeakingMessageId(null);
-    }
-  }
-
-  async function handleVoiceInput() {
-    if (recording) {
-      mediaRecorderRef.current?.stop();
-      return;
-    }
-    if (sending || transcribing) return;
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
-      audioChunksRef.current = [];
-      mediaRecorderRef.current = recorder;
-
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((track) => track.stop());
-        setRecording(false);
-        const audio = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-        if (!audio.size) return;
-        setTranscribing(true);
-        try {
-          const result = await transcribeAudio(audio);
-          if (result.text) {
-            transcript.current = true;
-            setInput((prev) => `${prev}${prev ? ' ' : ''}${result.text}`);
-          }
-        } catch (err) {
-          console.error('transcribe voice failed', err);
-          setSendError('语音识别失败，请重新录音或输入文字。');
-        } finally {
-          setTranscribing(false);
-        }
-      };
-
-      recorder.start();
-      setRecording(true);
-    } catch (err) {
-      console.error('start recording failed', err);
-      setRecording(false);
     }
   }
 
@@ -345,15 +299,17 @@ function Thread({ routeId, entryPoint }: { routeId?: string; entryPoint?: string
           <button key={q} onClick={() => handleSend(q)}>{q}</button>)}
       </div>}
       {sendError && <div className="send-error" role="alert">{sendError}</div>}
+      {status && <div className="voice-status" role="status">{status}</div>}
       <div className="input-bar">
         <button
           type="button"
           className={`voice-btn ${recording ? 'recording' : ''}`}
-          onClick={handleVoiceInput}
+          {...button}
           disabled={sending || transcribing}
-          title={recording ? '停止录音' : '语音输入'}
+          title="按住说话，松开识别"
+          aria-label="按住说话，松开识别"
         >
-          {recording ? <Square size={18} /> : transcribing ? <LoaderCircle size={18} /> : <Mic size={20} />}
+          {transcribing ? <LoaderCircle size={18} /> : <Mic size={20} />}
         </button>
         <input
           value={input}
@@ -363,7 +319,7 @@ function Thread({ routeId, entryPoint }: { routeId?: string; entryPoint?: string
             setInput(e.target.value);
           }}
           onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && handleSend()}
-          placeholder={transcribing ? '正在识别语音...' : '输入你的问题...'}
+          placeholder="输入问题或按住话筒说话"
           disabled={sending || transcribing || recording}
         />
         <button aria-label="发送" onClick={() => handleSend()} disabled={sending || transcribing || recording || !input.trim()}>

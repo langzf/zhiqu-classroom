@@ -60,20 +60,22 @@
     </view>
     <view wx:if="{{recording}}" class="voice-status recording">
       <view class="voice-wave"></view>
-      <text>正在录音，轻点麦克风发送</text>
+      <text>{{recordHint}}</text>
     </view>
 
     <view class="input-bar">
-      <button class="icon-btn record-btn {{recording ? 'recording' : ''}}" bindtap="toggleRecord" disabled="{{sending}}" aria-label="语音输入">
+      <button class="icon-btn record-btn {{recording ? 'recording' : ''}}"
+              bindtouchstart="startRecord" bindtouchend="endRecord" bindtouchcancel="cancelRecord"
+              disabled="{{sending}}" aria-label="按住说话，松开发送">
         <view class="mic-glyph">
           <view class="mic-head"></view>
           <view class="mic-stem"></view>
           <view class="mic-base"></view>
         </view>
       </button>
-      <textarea class="text-input" auto-height maxlength="1000" placeholder="问点什么" value="{{input}}" bindinput="onInput" disabled="{{sending}}" />
+      <textarea class="text-input" auto-height maxlength="1000" placeholder="输入问题或按住话筒说话" value="{{input}}" bindinput="onInput" disabled="{{sending || recording}}" />
       <view class="composer-actions">
-        <button class="icon-btn send-btn {{input ? 'active' : ''}} {{sending ? 'sending' : ''}}" disabled="{{sending || !input}}" bindtap="send" aria-label="发送">
+        <button class="icon-btn send-btn {{input ? 'active' : ''}} {{sending ? 'sending' : ''}}" disabled="{{sending || recording || !input}}" bindtap="send" aria-label="发送">
           <view wx:if="{{sending}}" class="send-spinner"></view>
           <text wx:else class="send-arrow">↑</text>
         </button>

@@ -157,7 +157,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 - 学生发送文本（SSE、sync）和语音均支持可选 HTTP 头 `Idempotency-Key`，8 至 96 个字母、数字、下划线或连字符。每次用户操作生成一个新键，网络失败重试复用原键。只在已验证本人且活跃的会话内生效。相同文本或相同音频字节回放已提交的消息；正在处理或同键不同内容返回 409。未带键的旧客户端不保证去重。
 - [请求记录](application/services/tutor_requests.py)只保存内容摘要、归属、租约和消息引用，5 分钟后可接管无回执的请求。消息和回执同事务写入；崩溃前已发出的外部调用或已上传的临时音频不具备事务回滚保证。SSE 重放完整正文，不是逐事件断点续传。
-- [语音服务](application/services/voice_service.py)明确向 Whisper 传 `language=auto`，对中文识别结果用 OpenCC 转为简体，非中文不翻译。响应不含识别文本时按上游异常处理，不把错误 JSON 传给模型。
+- [语音服务](application/services/voice_service.py)用 [PyAV 转码](application/services/voice_audio.py)读取实际音频格式，将浏览器 MP4/WebM 和小程序 MP3 转为 16 kHz 单声道 16 位 PCM WAV 后提交给 Whisper。部署时更新 `requirements.txt` 中的依赖。语音消息仍用原文件回放。转码上限为 16 MiB 和 120 秒。保留 `language=auto` 和 OpenCC 简体转换。无法解码、空文本或仅有 `[BLANK_AUDIO]` 时返回 422，异常的上游响应返回 502。
 - [Trace 投递](application/services/agent_delivery.py)对单条批次检查 HTTP 201、`ok=true` 和 `count=1`。核验时以 `GET /v1/traces/{traceId}?projectKey=zhiqu-classroom` 检查 logs 中的 meta.eventId。重试可能重投相同事件，不能假设平台自动去重。
 
 ## 代码约定

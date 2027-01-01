@@ -13,14 +13,16 @@ export function updateVoiceSetting(data: { voice_profile_id?: string | null; aut
   return client.patch<ApiResponse<VoiceSetting>>('/app/voice/settings', data).then(unwrap);
 }
 
-export async function transcribeAudio(file: Blob): Promise<{ text: string }> {
+export async function transcribeAudio(file: Blob, signal?: AbortSignal): Promise<{ text: string }> {
   const form = new FormData();
-  form.append('file', file, 'recording.webm');
+  const type = file.type.split(';')[0].trim().toLowerCase();
+  const ext = type === 'audio/mp4' ? 'm4a' : type.split('/')[1] || 'webm';
+  form.append('file', file, `recording.${ext}`);
   const res = await client.post<ApiResponse<{ text: string }>>('/app/voice/stt', form, {
-    headers: { 'Content-Type': 'multipart/form-data' },
+    signal,
     timeout: 120_000,
   });
-  return res.data.data;
+  return unwrap(res);
 }
 
 export async function synthesizeSpeech(text: string, voiceProfileId?: string | null): Promise<Blob> {

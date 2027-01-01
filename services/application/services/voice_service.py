@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from functools import lru_cache
 from typing import Optional
 from urllib.parse import urlparse
@@ -14,6 +15,7 @@ from opencc import OpenCC
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from application.services.voice_audio import transcription_wav
 from infrastructure.persistence.models.voice import UserVoiceSetting, VoiceProfile
 from shared.exceptions import BusinessError, NotFoundError, ValidationError
 from shared.logging import report_trace_event, span_id_var, trace_id_var
@@ -29,7 +31,7 @@ def _simplifier() -> OpenCC:
 def _transcript(value) -> str:
     if not isinstance(value, str):
         raise ValueError("Expected text")
-    text = value.strip()
+    text = value.replace("[BLANK_AUDIO]", "").strip()
     return _simplifier().convert(text) if _has_chinese(text) else text
 
 
@@ -210,8 +212,9 @@ class VoiceService:
 
     async def transcribe(self, *, filename: str, content_type: str, audio: bytes) -> str:
         if not audio:
-            raise ValidationError("empty audio file")
-        files = {"file": (filename or "recording.wav", audio, content_type or "audio/wav")}
+            raise ValidationError("录音为空，请按住话筒重新录音。")
+        wav = await asyncio.to_thread(transcription_wav, audio)
+        files = {"file": ("recording.wav", wav, "audio/wav")}
         data = {
             # The NAS whisper-server otherwise defaults to English, even for Chinese audio.
             "language": "auto",
@@ -229,6 +232,7 @@ class VoiceService:
                 "filename": filename,
                 "contentType": content_type,
                 "audioBytes": len(audio),
+                "wavBytes": len(wav),
                 "targetHost": urlparse(url).netloc,
             },
         )
@@ -261,7 +265,7 @@ class VoiceService:
                         "audioBytes": len(audio),
                     },
                 )
-                raise BusinessError("voice transcription service failed", status_code=502) from exc
+                raise BusinessError("语音识别服务处理失败，请稍后重试。", status_code=502) from exc
             except httpx.HTTPError as exc:
                 log.error(
                     "voice_stt_request_failed",
@@ -284,7 +288,7 @@ class VoiceService:
                         "audioBytes": len(audio),
                     },
                 )
-                raise BusinessError("voice transcription service unavailable", status_code=502) from exc
+                raise BusinessError("语音识别服务暂时不可用，请稍后重试。", status_code=502) from exc
 
         try:
             transcript = _read_transcript(resp)
@@ -296,6 +300,12 @@ class VoiceService:
                       "contentType": resp.headers.get("content-type", "")},
             )
             raise BusinessError("语音识别返回格式异常", status_code=502) from exc
+        if not transcript:
+            report_trace_event(
+                level="warn", message="voice_stt_empty_transcript",
+                path=urlparse(url).path, method="POST", status_code=422,
+            )
+            raise ValidationError("没听清，请靠近话筒重新录音。")
         report_trace_event(
             level="info",
             message="voice_stt_request_success",

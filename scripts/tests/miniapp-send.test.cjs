@@ -2,7 +2,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 let page;
-const recorder = { onStop(fn) { this.finish = fn; }, onError() {}, start() {}, stop() {} };
+const recorder = {
+  onStart(fn) { this.started = fn; }, onStop(fn) { this.finish = fn; },
+  onError(fn) { this.fail = fn; }, start() { this.started(); }, stop() {}
+};
+const touch = { changedTouches: [{ identifier: 0 }] };
 const sent = [];
 const pair = { user_message: { id: 'question' }, assistant_message: { id: 'answer' } };
 global.Page = definition => {
@@ -85,9 +89,59 @@ test('memory suggestion waits for the current job and never confirms a stale car
   assert.equal(shown.length, 1);
 });
 
+test('hold to record, release once to send and ignore a second finger', async t => {
+  const stops = t.mock.method(recorder, 'stop');
+  const submit = t.mock.method(page, 'submitVoice', async () => {});
+  page.startRecord(touch);
+  assert.equal(page.data.recording, true);
+  page.endRecord({ changedTouches: [{ identifier: 1 }] });
+  assert.equal(stops.mock.callCount(), 0);
+  page.endRecord(touch);
+  page.endRecord(touch);
+  assert.equal(stops.mock.callCount(), 1);
+  recorder.finish({ tempFilePath: 'ok.mp3', duration: 1200 });
+  recorder.finish({ tempFilePath: 'duplicate.mp3', duration: 1200 });
+  assert.equal(submit.mock.callCount(), 1);
+  assert.equal(page.data.recording, false);
+});
+
+test('release before authorization or recorder start cannot send later', t => {
+  let authorize;
+  t.mock.method(wx, 'authorize', opts => { authorize = opts.success; });
+  const starts = t.mock.method(recorder, 'start', () => {});
+  const stops = t.mock.method(recorder, 'stop');
+  const submit = t.mock.method(page, 'submitVoice', async () => {});
+  page.startRecord(touch);
+  page.endRecord(touch);
+  authorize();
+  assert.equal(starts.mock.callCount(), 0);
+  page.startRecord(touch);
+  authorize();
+  page.endRecord(touch);
+  recorder.started();
+  assert.equal(stops.mock.callCount(), 1);
+  recorder.finish({ tempFilePath: 'late.mp3', duration: 900 });
+  assert.equal(submit.mock.callCount(), 0);
+  assert.equal(page.data.recording, false);
+});
+
+test('cancel, background, short tap and recorder error discard the clip', t => {
+  const submit = t.mock.method(page, 'submitVoice', async () => {});
+  for (const action of ['cancelRecord', 'onHide', 'endRecord']) {
+    page.startRecord(touch);
+    page[action](touch);
+    recorder.finish({ tempFilePath: 'unused.mp3', duration: action === 'endRecord' ? 30 : 850 });
+    assert.equal(page.data.recording, false);
+  }
+  page.startRecord(touch);
+  recorder.fail();
+  assert.equal(page.data.recording, false);
+  assert.equal(submit.mock.callCount(), 0);
+});
+
 test('unloaded conversation cannot submit a stale recorder callback', () => {
   sent.length = 0;
-  page.toggleRecord();
+  page.startRecord(touch);
   page.onUnload();
   recorder.finish({ tempFilePath: 'stale.mp3' });
   assert.equal(sent.length, 0);

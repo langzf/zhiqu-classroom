@@ -37,6 +37,7 @@ pydantic-settings==2.7.*
 structlog==24.4.*
 uuid6==2024.7.*
 opencc-python-reimplemented==0.1.7
+av==19.1.0
 
 # === Dev ===
 pytest==8.3.*

@@ -10,18 +10,33 @@ const { memoryRequest, proposals } = require('../../utils/memory');
 const { createTraceContext, reportTraceLog } = require('../../utils/trace');
 
 const recorder = wx.getRecorderManager();
-let recordingPage = null;
+// RecorderManager is shared by pages. Keep ownership until its final callback.
+let active = null;
+recorder.onStart(() => {
+  if (!active) return;
+  active.started = true;
+  if (active.released) recorder.stop();
+  else active.page.setData({ recordHint: '正在录音，松开发送' });
+});
 recorder.onStop((res) => {
-  const page = recordingPage;
-  recordingPage = null;
-  if (page) page.onRecordStop(res);
+  const session = active;
+  active = null;
+  if (!session || session.page.closed) return;
+  const page = session.page;
+  page.setData({ recording: false });
+  if (session.cancelled) return;
+  if (!res.tempFilePath || res.duration < 500 || res.fileSize === 0) {
+    wx.showToast({ title: '请按住话筒说话', icon: 'none' });
+    return;
+  }
+  page.onRecordStop(res);
 });
 recorder.onError(() => {
-  const page = recordingPage;
-  recordingPage = null;
-  if (!page) return;
-  page.setData({ recording: false });
-  wx.showToast({ title: '录音失败', icon: 'none' });
+  const session = active;
+  active = null;
+  if (!session || session.page.closed) return;
+  session.page.setData({ recording: false });
+  if (!session.cancelled) wx.showToast({ title: '录音失败', icon: 'none' });
 });
 let audioContext = null;
 
@@ -97,12 +112,13 @@ Page({
     return this.send();
   },
 
+  onHide() {
+    this.cancelRecord();
+  },
+
   onUnload() {
+    this.cancelRecord();
     this.closed = true;
-    if (recordingPage === this) {
-      recordingPage = null;
-      recorder.stop();
-    }
     if (audioContext) {
       audioContext.destroy();
       audioContext = null;
@@ -150,18 +166,16 @@ Page({
     this.setData({ scrollIntoView: `msg-${index}` });
   },
 
-  toggleRecord() {
-    if (this.data.recording) {
-      recorder.stop();
-      return;
-    }
-    if (this.data.sending) return;
-
+  startRecord(event) {
+    if (this.closed || this.data.sending || active) return;
+    const session = { page: this, touch: event.changedTouches[0].identifier };
+    active = session;
+    this.setData({ recording: true, recordHint: '正在开启话筒…' });
     wx.authorize({
       scope: 'scope.record',
       success: () => {
-        if (this.closed || recordingPage || this.data.sending) return;
-        recordingPage = this;
+        if (active !== session) return;
+        session.starting = true;
         recorder.start({
           duration: 60000,
           sampleRate: 16000,
@@ -169,15 +183,38 @@ Page({
           encodeBitRate: 48000,
           format: 'mp3'
         });
-        this.setData({ recording: true });
       },
-      fail: () => wx.showToast({ title: '请允许录音权限', icon: 'none' })
+      fail: () => {
+        if (active !== session) return;
+        active = null;
+        this.setData({ recording: false });
+        wx.showToast({ title: '请允许录音权限', icon: 'none' });
+      }
     });
   },
 
+  endRecord(event) {
+    if (!active || active.page !== this || active.released) return;
+    if (event && !event.changedTouches.some(t => t.identifier === active.touch)) return;
+    if (!active.starting) {
+      active = null;
+      this.setData({ recording: false });
+      return;
+    }
+    active.released = true;
+    if (!active.started) active.cancelled = true;
+    this.setData({ recordHint: '正在结束录音…' });
+    if (active.started) recorder.stop();
+  },
+
+  cancelRecord() {
+    if (!active || active.page !== this) return;
+    active.cancelled = true;
+    this.endRecord();
+  },
+
   async onRecordStop(res) {
-    this.setData({ recording: false });
-    if (!res.tempFilePath || this.data.sending) return;
+    if (this.closed || !res.tempFilePath || this.data.sending) return;
 
     const localVoice = {
       id: `local-voice-${createTraceContext().traceId}`,
@@ -230,7 +267,7 @@ Page({
 
   async send() {
     const text = this.data.input.trim();
-    if (!text || this.data.sending) return;
+    if (!text || this.data.sending || this.data.recording) return;
     this.suggestionTicket = (this.suggestionTicket || 0) + 1;
 
     const userMessage = {
